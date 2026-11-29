@@ -12,11 +12,11 @@
 
 * Merge adjacent lexer literal runs without repeated copies (#418).
 
-* Fix the README quick-start examples to compile as written (`OverloadedStrings` and `Data.Text.IO.putStrLn`).
+* Fix the README quick-start examples to compile as written (`OverloadedStrings` and `Data.Text.IO.putStrLn`) (#422).
 
-* Restore lexer session state during lookahead so speculative token parsers do not duplicate comments.
+* Restore lexer session state during lookahead so speculative token parsers do not duplicate comments (#421).
 
-* Make parser session history, local validators, interpolation contexts and printer line positions explicit. The normal parse and print APIs are unchanged. The exposed low-level `LexerState` is now opaque; its constructor and record fields are removed. Namespace entry and close-tag consumption use atomic semantic operations. See [parser state machines](docs/design/parser-state-machines.md).
+* **Breaking:** Make parser session history, local validators, interpolation contexts and printer line positions explicit. The `Language.PHP` and `Language.PHP.Parser` APIs are unchanged, but the low-level `Language.PHP.Parser.Lexer` module changes its exports: `LexerState` is now opaque (its constructor and record fields are removed); `namespaceDeclarationTooLate`, `noteNamespaceDeclaration`, `namespaceFormsMixed` and `noteNamespaceForm` are replaced by the atomic `enterNamespace`; `takeCloseTagTerminator` is replaced by `consumeCloseTag`; and a new `lookAhead` that discards session effects is exported, so unqualified imports alongside `Text.Megaparsec` must hide or qualify one of them. See [parser state machines](docs/design/parser-state-machines.md) (#420, #421).
 
 ## 0.1.15.0
 
