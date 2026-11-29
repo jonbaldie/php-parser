@@ -14,9 +14,9 @@
 
 * Fix the README quick-start examples to compile as written (`OverloadedStrings` and `Data.Text.IO.putStrLn`) (#422).
 
-* Restore lexer session state during lookahead so speculative token parsers do not duplicate comments (#421).
+* Restore lexer session state during lookahead so speculative token parsers do not duplicate comments (#420, #421).
 
-* **Breaking:** Make parser session history, local validators, interpolation contexts and printer line positions explicit. The `Language.PHP` and `Language.PHP.Parser` APIs are unchanged, but the low-level `Language.PHP.Parser.Lexer` module changes its exports: `LexerState` is now opaque (its constructor and record fields are removed); `namespaceDeclarationTooLate`, `noteNamespaceDeclaration`, `namespaceFormsMixed` and `noteNamespaceForm` are replaced by the atomic `enterNamespace`; `takeCloseTagTerminator` is replaced by `consumeCloseTag`; and a new `lookAhead` that discards session effects is exported, so unqualified imports alongside `Text.Megaparsec` must hide or qualify one of them. See [parser state machines](docs/design/parser-state-machines.md) (#420, #421).
+* **Breaking:** Make parser session history, local validators, interpolation contexts and printer line positions explicit. This change does not alter the `Language.PHP` or `Language.PHP.Parser` export lists, but the low-level `Language.PHP.Parser.Lexer` module changes its exports: `LexerState` is now opaque (its constructor and record fields are removed); `namespaceDeclarationTooLate`, `noteNamespaceDeclaration`, `namespaceFormsMixed` and `noteNamespaceForm` are replaced by the atomic `enterNamespace :: NamespaceForm -> Parser ()`, which performs the check and fails the parse itself; `takeCloseTagTerminator :: Parser Bool` is replaced by `consumeCloseTag :: Parser ()`, which returns no flag and also records the close tag's script-position effects. These are not drop-in renames. A new `lookAhead` that discards session effects is exported, so unqualified imports alongside `Text.Megaparsec` must hide or qualify one of them. See [parser state machines](docs/design/parser-state-machines.md) (#420, #421).
 
 ## 0.1.15.0
 
