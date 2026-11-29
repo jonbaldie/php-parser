@@ -1,16 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.1.16.0
 
 * **Breaking:** Remove `HasLeadingTrivia`'s `OVERLAPPABLE` catch-all instance. Only `Annotated a`, `()`, `Span`, pairs delegating to their first component, and custom annotation types with an explicit `HasLeadingTrivia` instance can now be printed; printing any other annotation type fails to compile with "No instance for `HasLeadingTrivia`" instead of silently printing without comments. Decorating an annotation with `mapAnnotation (\a -> (a, info))` now preserves its comments via the pair instance, while `stripAnnotations` still deliberately discards them. Migrate custom annotation types by writing an explicit instance delegating to the trivia of the annotation they wrap, or by projecting to a supported type with `mapAnnotation` before printing (#406).
 
 * Reject abstract methods and properties in non-abstract classes, abstract methods and properties in anonymous classes, and abstract methods in enums, matching PHP's compile-time fatals. Traits remain accepted (#422).
 
-* Fix the README quick-start examples to compile as written (`OverloadedStrings` and `Data.Text.IO.putStrLn`).
+* Parse nested parenthesized `clone(...)` operands once instead of reparsing each layer, which grew exponentially with nesting depth. Comments between `clone` and `(` are no longer dropped, and comments before `)` are no longer attached twice (#410).
 
-* Restore lexer session state during lookahead so speculative token parsers do not duplicate comments.
+* Parenthesize nested `yield` keys when pretty-printing so the output reparses to the same AST (#416).
 
-* Make parser session history, local validators, interpolation contexts and printer line positions explicit. The normal parse and print APIs are unchanged. The exposed low-level `LexerState` is now opaque; its constructor and record fields are removed. Namespace entry and close-tag consumption use atomic semantic operations. See [parser state machines](docs/design/parser-state-machines.md).
+* Merge adjacent lexer literal runs without repeated copies (#418).
+
+* Fix the README quick-start examples to compile as written (`OverloadedStrings` and `Data.Text.IO.putStrLn`) (#422).
+
+* Restore lexer session state during lookahead so speculative token parsers do not duplicate comments (#420, #421).
+
+* **Breaking:** Make parser session history, local validators, interpolation contexts and printer line positions explicit. This change does not alter the `Language.PHP` or `Language.PHP.Parser` export lists, but the low-level `Language.PHP.Parser.Lexer` module changes its exports: `LexerState` is now opaque (its constructor and record fields are removed); `namespaceDeclarationTooLate`, `noteNamespaceDeclaration`, `namespaceFormsMixed` and `noteNamespaceForm` are replaced by the atomic `enterNamespace :: NamespaceForm -> Parser ()`, which performs the check and fails the parse itself; `takeCloseTagTerminator :: Parser Bool` is replaced by `consumeCloseTag :: Parser ()`, which returns no flag and also records the close tag's script-position effects. These are not drop-in renames. A new `lookAhead` that discards session effects is exported, so unqualified imports alongside `Text.Megaparsec` must hide or qualify one of them. See [parser state machines](docs/design/parser-state-machines.md) (#420, #421).
 
 ## 0.1.15.0
 
