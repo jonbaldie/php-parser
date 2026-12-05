@@ -668,7 +668,7 @@ parseNamespace = withSpan $ do
     UnbracketedNamespace -> pure (\sp -> StmtNamespace sp mName Nothing)
   where
     parseNamespaceName = M.try $ do
-      qn@(QualifiedName _ kind _) <- qualifiedName
+      qn@(QualifiedName _ kind _) <- namespaceName
       case kind of
         NameUnqualified -> pure qn
         NameQualified -> pure qn
