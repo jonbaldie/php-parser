@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-base=${1:-1c1586e3d46503a97a499b194a6dd7f2b359509b}
+base=${1:-a906596d18bc1b81526988829338f2dcc5e1a323}
 build=$(mktemp -d "${TMPDIR:-/tmp}/php-state-equivalence.XXXXXXXX")
 trap 'rm -rf -- "$build"' EXIT
 mkdir "$build/baseline" "$build/baseline-objects" "$build/current-objects"

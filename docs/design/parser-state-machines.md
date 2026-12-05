@@ -89,12 +89,16 @@ They test finite cases against the real code; they are not formal proofs. The
 round-trip runner's injected failures exercise reporting and are expected controls.
 
 Run `bash scripts/check-state-equivalence.sh` to build both the baseline revision
-`1c1586e` and the current library against one deterministic corpus. It compares
+`a906596` and the current library against one deterministic corpus. It compares
 acceptance, complete annotated ASTs, printer output and diagnostics exactly. This
-is a bounded comparison, not evidence about every PHP input. The separate trivia
-regression deliberately changes previously duplicated comments and is checked by
-the trivia runner, alongside the characterization corpus. The corpus contains comments but does not
-replace the targeted tests for previously duplicated comment positions.
+is a bounded comparison, not evidence about every PHP input. The baseline moves
+when a change alters the AST or the corpus on purpose: `a906596` added
+`paramHooks` and a corpus class using it (#426). On the old corpus, with the new
+empty field removed from the output, it matched the previous baseline `1c1586e`
+exactly. The separate trivia regression deliberately changes previously
+duplicated comments and is checked by the trivia runner, alongside the
+characterization corpus. The corpus contains comments but does not replace the
+targeted tests for previously duplicated comment positions.
 
 CI also runs the existing test suite across three GHC versions and macOS, and the
 real differential oracle against PHP 8.2 through 8.5. The state job attaches its
