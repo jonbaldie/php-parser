@@ -55,7 +55,7 @@ qualifiedNameTests = testGroup "Qualified name identity"
       ]
   , testCase "constructed relative parameter type round-trips" $ do
       let ty = SimpleType () (QualifiedName () NameRelative ["Foo", "bAr"])
-          param = Param () [] Nothing Nothing False False (Just ty) False False (VarName () "x") Nothing
+          param = Param () [] Nothing Nothing False False (Just ty) False False (VarName () "x") Nothing []
           program = Program () [StmtFunction () (FunctionDecl () [] False (Ident () "f") [param] Nothing [])]
       case parseProgram "test.php" (prettyPrint program) of
         Right reparsed -> stripAnnotations reparsed @?= program

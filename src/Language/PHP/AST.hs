@@ -213,6 +213,7 @@ data Param a = Param
   , paramVariadic    :: !Bool
   , paramName        :: !(VarName a)
   , paramDefault     :: !(Maybe (Expr a))
+  , paramHooks       :: ![PropertyHook a]   -- ^ Constructor property promotion hooks (PHP 8.4)
   } deriving (Eq, Ord, Show, Functor, Foldable, Traversable, Generic)
 
 -- | Method declaration in class/interface/trait.

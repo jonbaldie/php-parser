@@ -855,6 +855,20 @@ allFeatures =
         , "abstract class Named" <> n <> " {"
         , "    abstract public string $name { get; }"
         , "}"
+        , "class Reading" <> n <> " {"
+        , "    public function __construct("
+        , "        public int $value = 0 {"
+        , "            final get => $this->value;"
+        , "            set(int $next) {"
+        , "                $this->value = $next;"
+        , "            }"
+        , "        },"
+        , "        string $unit = 'C' {"
+        , "            set => trim($value);"
+        , "        },"
+        , "    ) {"
+        , "    }"
+        , "}"
         ]
   , Feature "84-asymmetric-visibility" PHP84 $ \i -> do
       let n = sfx i

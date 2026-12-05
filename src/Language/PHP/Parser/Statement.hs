@@ -1020,6 +1020,7 @@ data ParamContext
 -- | Whether a parameter declares promoted property modifiers.
 isPromotedParam :: Param a -> Bool
 isPromotedParam p = isJust (paramVis p) || isJust (paramWriteVis p) || paramReadonly p || paramFinal p
+  || not (null (paramHooks p))
 
 -- | Parameter parsing (supports constructor property promotion & asymmetric visibility).
 parseParam :: Parser (Param Span)
@@ -1029,33 +1030,56 @@ parseParamInContext :: ParamContext -> Parser (Param Span)
 parseParamInContext pCtx = withSpan $ do
   attrs <- parseAttributes
   (vis, wVis, isRo, isFin) <- parseParamModifiers
-  let isPromoted = isJust vis || isJust wVis || isRo
-  when (isFin && not isPromoted) $
-    modifierError "Cannot use the 'final' modifier on a non-promoted parameter"
-  when isPromoted $ case pCtx of
-    NonConstructorParam ->
-      modifierError "Cannot declare promoted property outside a constructor"
-    AbstractConstructorParam ->
-      modifierError "Cannot declare promoted property in an abstract constructor"
-    ConstructorParam ->
-      pure ()
+  modifiersEnd <- M.getOffset
+  -- A modifier or a hook list promotes the parameter. Hooks follow the
+  -- default, so promotion by hooks alone is only known there.
+  let promotedByModifier = isJust vis || isJust wVis || isRo
+  when promotedByModifier checkPromotionContext
   typ <- optional parseType
   byRef <- (True <$ symbol "&") <|> pure False
   isVariadic <- (True <$ symbol "...") <|> pure False
-  when (isPromoted && isVariadic) $
-    modifierError "Cannot declare variadic promoted property"
+  when promotedByModifier $ checkNotVariadic isVariadic
   when (isRo && isNothing typ) $
     modifierError "Readonly property must have type"
   when (isJust wVis && isNothing typ) $
     modifierError "Property with asymmetric visibility must have type"
-  when isPromoted $
-    case typ of
+  when promotedByModifier $ checkPromotedType typ
+  var <- variableName
+  mDef <- optional (symbol "=" *> parseExpr)
+  hasHooks <- (True <$ lookAhead (symbol "{")) <|> pure False
+  hooks <- if hasHooks
+    then do
+      unless promotedByModifier $ do
+        checkPromotionContext
+        checkNotVariadic isVariadic
+        checkPromotedType typ
+      when isRo $
+        modifierError "Hooked properties cannot be readonly"
+      hooks <- parseHookList
+      when (null hooks) $
+        modifierError "Property hook list must not be empty"
+      when (any isAbstractHook hooks) $
+        modifierError "Non-abstract property hook must have a body"
+      pure hooks
+    else pure []
+  when (isFin && not (promotedByModifier || hasHooks)) $
+    M.registerParseError (M.FancyError modifiersEnd
+      (S.singleton (M.ErrorFail "Cannot use the 'final' modifier on a non-promoted parameter")))
+  pure (\sp -> Param sp attrs vis wVis isRo isFin typ byRef isVariadic var mDef hooks)
+  where
+    checkPromotionContext = case pCtx of
+      NonConstructorParam ->
+        modifierError "Cannot declare promoted property outside a constructor"
+      AbstractConstructorParam ->
+        modifierError "Cannot declare promoted property in an abstract constructor"
+      ConstructorParam ->
+        pure ()
+    checkNotVariadic isVariadic = when isVariadic $
+      modifierError "Cannot declare variadic promoted property"
+    checkPromotedType typ = case typ of
       Just t | Just bad <- disallowedPropertyType t ->
         modifierError ("Property cannot have type " <> T.unpack bad)
       _ -> pure ()
-  var <- variableName
-  mDef <- optional (symbol "=" *> parseExpr)
-  pure (\sp -> Param sp attrs vis wVis isRo isFin typ byRef isVariadic var mDef)
 
 data ParamModifierToken
   = ParamWriteVisibility Visibility
@@ -1184,12 +1208,16 @@ checkMember ctx member = do
         forbidden ("Abstract method " <> mName <> "() must be declared in an abstract class")
       when (ro && any (\p -> isPromotedParam p && isNothing (paramType p)) (methodParams md)) $
         forbidden "Readonly classes cannot declare untyped properties"
+      when (ro && any (not . null . paramHooks) (methodParams md)) $
+        forbidden "Hooked properties cannot be readonly"
     (AnonClassContext ro, MemberMethod md) -> do
       let Ident _ mName = methodName md
       when (methodAbstract (methodModifier md)) $
         forbidden ("Anonymous class method " <> mName <> "() must not be abstract")
       when (ro && any (\p -> isPromotedParam p && isNothing (paramType p)) (methodParams md)) $
         forbidden "Readonly classes cannot declare untyped properties"
+      when (ro && any (not . null . paramHooks) (methodParams md)) $
+        forbidden "Hooked properties cannot be readonly"
     (ClassContext _ _ isAbstract, MemberProperty pd)
       | propAbstract (propModifier pd) && not isAbstract ->
           forbidden "Abstract property must be declared in an abstract class"
@@ -1271,8 +1299,8 @@ parseProperty implicitlyAbstract enclosingReadonly attrs = withSpan $ do
       else do
         when (propStatic modif) $
           M.fancyFailure (S.singleton (M.ErrorFail "Cannot declare hooks for static property"))
-        hooks <- braces (parsePropertyHooks NoHooks)
-        let hasAbstractHook = any (\h -> case hookBody h of HookAbstract -> True; _ -> False) hooks
+        hooks <- parseHookList
+        let hasAbstractHook = any isAbstractHook hooks
         when (not (propAbstract modif || implicitlyAbstract) && hasAbstractHook) $
           modifierError "Non-abstract property hook must have a body"
         when (propAbstract modif && not hasAbstractHook) $
@@ -1290,6 +1318,11 @@ parseProperty implicitlyAbstract enclosingReadonly attrs = withSpan $ do
       mVal <- optional (symbol "=" *> parseExpr)
       pure (var, mVal)
 
+-- | A braced PHP 8.4 hook list, shared by properties and promoted parameters.
+-- Each hook kind may appear at most once.
+parseHookList :: Parser [PropertyHook Span]
+parseHookList = braces (parsePropertyHooks NoHooks)
+  where
     parsePropertyHooks seen =
       (M.lookAhead (C.char '}') *> pure [])
       <|> do
@@ -1303,6 +1336,11 @@ parseProperty implicitlyAbstract enclosingReadonly attrs = withSpan $ do
 
     hookName HookGet = "get"
     hookName HookSet = "set"
+
+isAbstractHook :: PropertyHook a -> Bool
+isAbstractHook h = case hookBody h of
+  HookAbstract -> True
+  _ -> False
 
 data HookHistory = NoHooks | GetSeen | SetSeen | GetAndSetSeen
 
