@@ -274,6 +274,21 @@ allMutations =
       , mutationStance = Caught
       , mutationRewrite = replaceFirst "    public float $celsius {" "    public static float $celsius {"
       }
+  , -- Hooks on a promoted property follow the same readonly and body rules.
+    Mutation
+      { mutationName = "readonly-hooked-promoted-property"
+      , mutationFeature = "84-property-hooks"
+      , mutationPHPRule = "Hooked properties cannot be readonly"
+      , mutationStance = Caught
+      , mutationRewrite = replaceFirst "        public int $value = 0 {" "        public readonly int $value = 0 {"
+      }
+  , Mutation
+      { mutationName = "bodyless-hook-on-promoted-property"
+      , mutationFeature = "84-property-hooks"
+      , mutationPHPRule = "Non-abstract property hook must have a body"
+      , mutationStance = Caught
+      , mutationRewrite = replaceFirst "            final get => $this->value;" "            final get;"
+      }
   , -- A bodyless hook makes the property abstract, and an abstract property
     -- needs at least one bodyless hook.
     Mutation

@@ -305,7 +305,10 @@ prettyPropertyDecl (PropertyDecl annotation attrs modif mType items hooks) = pre
   hsep (punctuate "," (map (\(var, mVal) -> prettyVarName var <> maybe mempty (\v -> " = " <> prettyExpr v) mVal) items)) <>
   if null hooks
     then ";"
-    else " {" <> line <> indent 4 (vsep (map prettyHook hooks)) <> line <> "}"
+    else prettyHookList hooks
+
+prettyHookList :: HasLeadingTrivia a => [PropertyHook a] -> Doc ann
+prettyHookList hooks = " {" <> line <> indent 4 (vsep (map prettyHook hooks)) <> line <> "}"
 
 prettyHook :: HasLeadingTrivia a => PropertyHook a -> Doc ann
 prettyHook (PropertyHook annotation attrs isFinal byRef hookT mParam body) = prettyLeadingTrivia annotation $
@@ -334,7 +337,7 @@ prettyMethodDecl (MethodDecl annotation attrs modif byRef name params retType bo
     Just ss -> " {" <> line <> indent 4 (vsep (map prettyStmt ss)) <> line <> "}"
 
 prettyParam :: HasLeadingTrivia a => Param a -> Doc ann
-prettyParam (Param annotation attrs vis wVis isRo isFinal mType byRef isVariadic name mDef) = prettyLeadingTrivia annotation $
+prettyParam (Param annotation attrs vis wVis isRo isFinal mType byRef isVariadic name mDef hooks) = prettyLeadingTrivia annotation $
   prettyAttributes attrs <>
   maybe mempty (\v -> prettyVisibility v <> " ") vis <>
   maybe mempty (\wv -> prettyVisibility wv <> "(set) ") wVis <>
@@ -344,7 +347,8 @@ prettyParam (Param annotation attrs vis wVis isRo isFinal mType byRef isVariadic
   (if byRef then "&" else "") <>
   (if isVariadic then "..." else "") <>
   prettyVarName name <>
-  maybe mempty (\d -> " = " <> prettyExpr d) mDef
+  maybe mempty (\d -> " = " <> prettyExpr d) mDef <>
+  (if null hooks then mempty else prettyHookList hooks)
 
 prettyFunctionDecl :: HasLeadingTrivia a => FunctionDecl a -> Doc ann
 prettyFunctionDecl (FunctionDecl annotation attrs byRef name params retType body) = prettyLeadingTrivia annotation $

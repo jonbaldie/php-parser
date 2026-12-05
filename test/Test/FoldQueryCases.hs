@@ -11,5 +11,6 @@ foldQueryCases =
   , ("attribute arguments (Issue #52)", "#[A($attribute)] function ($parameter = $default) { return $body; }", ["attribute", "default", "body"])
   , ("static bindings (Issue #188)", "function () { static $state = $initial; return $state; }", ["state", "initial", "state"])
   , ("catch bindings (Issue #194)", "function () { try { run($input); } catch (Exception $error) { log($error); } }", ["input", "error", "error"])
+  , ("promoted property hooks (Issue #426)", "new class { function __construct(public $parameter = $default { #[A($attribute)] get => $arrow; set { $block = 1; } }) {} }", ["default", "attribute", "arrow", "block"])
   , ("interpolated heredocs (Issue #234)", "<<<PHP\n$value {$object->field}\nPHP", ["value", "object"])
   ]

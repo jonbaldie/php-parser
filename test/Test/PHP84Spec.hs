@@ -68,6 +68,52 @@ php84Tests = testGroup "PHP 8.4 Specifications"
           ]
       ]
 
+  , testCase "constructor-promoted property hooks parse and round-trip (Issue #426)" $ do
+      let accepted =
+            [ "<?php class C { public function __construct(public int $x { get => $this->x; }) {} }"
+            , "<?php class C { public function __construct(public int $x { set { $this->x = $value; } }) {} }"
+            , "<?php class C { public function __construct(public int $x { final get => $this->x; }) {} }"
+            , "<?php class C { public function __construct(public int $x { #[A] get => $this->x; }) {} }"
+            -- A hook list alone promotes the parameter.
+            , "<?php class C { public function __construct($x { get => 1; }) {} }"
+            , "<?php class C { public function __construct(final int $x { get => 1; }) {} }"
+            , "<?php class C { public function __construct(public int $x = 1 { &get => $this->x; set(int|string $v) {} }, public int $y { set => $value; },) {} }"
+            , "<?php trait T { public function __construct(private int &$x { get => 1; }) {} }"
+            , "<?php $o = new class { public function __construct(public int $x { get => 1; }) {} };"
+            ]
+      forM_ accepted $ \src ->
+        case parseProgram "test.php" src of
+          Left err -> assertFailure ("unexpected parse failure for: " ++ show src ++ ": " ++ show (formatParseError err))
+          Right prog -> case parseProgram "test.php" (prettyPrint prog) of
+            Left err -> assertFailure ("reparsing printed output failed: " ++ show (formatParseError err) ++ "\nprinted: " ++ show (prettyPrint prog))
+            Right prog2 -> assertEqual "round-trip AST equal" (stripAnnotations prog) (stripAnnotations prog2)
+
+  , testCase "constructor-promoted property hooks keep PHP's rejections (Issue #426)" $ do
+      let ctor params = "<?php class C { public function __construct(" <> params <> ") {} }"
+          rejected =
+            [ ("Hooked properties cannot be readonly", ctor "public readonly int $x { get => 1; }")
+            , ("Hooked properties cannot be readonly", "<?php readonly class C { public function __construct(public int $x { get => 1; }) {} }")
+            , ("Hooked properties cannot be readonly", "<?php $o = new readonly class { public function __construct(public int $x { get => 1; }) {} };")
+            , ("Non-abstract property hook must have a body", ctor "public int $x { get; }")
+            , ("Property hook list must not be empty", ctor "public int $x {}")
+            , ("Cannot redeclare property hook \"get\"", ctor "public int $x { get => 1; get => 2; }")
+            , ("Cannot declare variadic promoted property", ctor "int ...$x { get => 1; }")
+            , ("Property cannot have type callable", ctor "callable $x { get => 1; }")
+            , ("Cannot declare promoted property outside a constructor", "<?php function f($x { get => 1; }) {}")
+            , ("Cannot declare promoted property outside a constructor", "<?php class C { function g(int $x { get => 1; }) {} }")
+            , ("Cannot declare promoted property outside a constructor", "<?php $f = fn($x { get => 1; }) => 1;")
+            , ("Cannot declare promoted property in an abstract constructor", "<?php abstract class C { abstract function __construct($x { get; }); }")
+            , ("Cannot declare promoted property in an abstract constructor", "<?php interface I { function __construct($x { get; }); }")
+            , ("Enums may not include properties", "<?php enum E { function __construct($x { get => 1; }) {} }")
+            , ("Cannot use the 'final' modifier on a non-promoted parameter", ctor "final int $x")
+            ]
+      forM_ rejected $ \(message, src) ->
+        case parseProgram "test.php" src of
+          Left err ->
+            assertBool ("expected " ++ show message ++ " for: " ++ show src ++ ", got " ++ show (formatParseError err))
+              (maybe False (T.isInfixOf message) (errorCustom err))
+          Right _ -> assertFailure ("expected rejection for: " ++ show src)
+
   , testCase "Reject duplicate property hooks within one declaration (Issue #278)" $ do
       let rejected =
             [ ("set", "<?php class C { public int $value { set {} set {} } }")

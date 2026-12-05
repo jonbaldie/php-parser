@@ -211,6 +211,7 @@ transformParam :: (Expr a -> Expr a) -> Param a -> Param a
 transformParam f p = p
   { paramAttrs = map (transformAttributeGroup f) (paramAttrs p)
   , paramDefault = fmap (transformExpr f) (paramDefault p)
+  , paramHooks = map (transformHook f) (paramHooks p)
   }
 
 -- | Transform class members recursively.
@@ -219,10 +220,7 @@ transformClassMember f = \case
   MemberProperty p ->
     let attrs' = map (transformAttributeGroup f) (propAttrs p)
         items' = map (\(n, me) -> (n, fmap (transformExpr f) me)) (propItems p)
-        hooks' = map (\h -> h
-          { hookAttrs = map (transformAttributeGroup f) (hookAttrs h)
-          , hookBody = transformHookBody f (hookBody h)
-          }) (propHooks p)
+        hooks' = map (transformHook f) (propHooks p)
     in MemberProperty p { propAttrs = attrs', propItems = items', propHooks = hooks' }
   MemberMethod m ->
     let attrs' = map (transformAttributeGroup f) (methodAttrs m)
@@ -238,6 +236,13 @@ transformClassMember f = \case
     let attrs' = map (transformAttributeGroup f) (enumCaseAttrs ec)
         val' = fmap (transformExpr f) (enumCaseVal ec)
     in MemberEnumCase ec { enumCaseAttrs = attrs', enumCaseVal = val' }
+
+-- | Transform property hook.
+transformHook :: (Expr a -> Expr a) -> PropertyHook a -> PropertyHook a
+transformHook f h = h
+  { hookAttrs = map (transformAttributeGroup f) (hookAttrs h)
+  , hookBody = transformHookBody f (hookBody h)
+  }
 
 -- | Transform hook body.
 transformHookBody :: (Expr a -> Expr a) -> HookBody a -> HookBody a
@@ -379,7 +384,7 @@ queryAttributeGroupWith :: Monoid m => (Expr a -> m) -> (Stmt a -> m) -> Attribu
 queryAttributeGroupWith qExpr qStmt = queryAttributeGroupChildren (queryExprWith qExpr qStmt)
 
 queryParamWith :: Monoid m => (Expr a -> m) -> (Stmt a -> m) -> Param a -> m
-queryParamWith qExpr qStmt = queryParamChildren (queryExprWith qExpr qStmt)
+queryParamWith qExpr qStmt = queryParamChildren (queryExprWith qExpr qStmt) qStmt
 
 -- | Map and accumulate over all statements.
 foldStmt :: Monoid m => (Stmt a -> m) -> Stmt a -> m
@@ -520,12 +525,12 @@ exprChildren recE recS expr = case expr of
       MatchDefault _ res -> recE res) arms
   ExprClosure _ attrs _ _ params uses _ stmts ->
     foldMap (queryAttributeGroupChildren recE) attrs <>
-    foldMap (queryParamChildren recE) params <>
+    foldMap (queryParamChildren recE recS) params <>
     foldMap (\(vn@(VarName va _), _) -> recE (ExprVar va (SimpleVar va vn))) uses <>
     foldMap recS stmts
   ExprArrowFunction _ attrs _ _ params _ body ->
     foldMap (queryAttributeGroupChildren recE) attrs <>
-    foldMap (queryParamChildren recE) params <>
+    foldMap (queryParamChildren recE recS) params <>
     recE body
   ExprYield _ mK mV -> maybe mempty recE mK <> maybe mempty recE mV
   ExprYieldFrom _ e -> recE e
@@ -549,10 +554,19 @@ queryAttributeChildren recE (Attribute _ _ args) = foldMap (queryArgChildren rec
 queryArgChildren :: (Expr a -> m) -> Arg a -> m
 queryArgChildren recE = recE . argExpr
 
-queryParamChildren :: Monoid m => (Expr a -> m) -> Param a -> m
-queryParamChildren recE p =
+queryParamChildren :: Monoid m => (Expr a -> m) -> (Stmt a -> m) -> Param a -> m
+queryParamChildren recE recS p =
   foldMap (queryAttributeGroupChildren recE) (paramAttrs p) <>
-  maybe mempty recE (paramDefault p)
+  maybe mempty recE (paramDefault p) <>
+  foldMap (queryHookChildren recE recS) (paramHooks p)
+
+queryHookChildren :: Monoid m => (Expr a -> m) -> (Stmt a -> m) -> PropertyHook a -> m
+queryHookChildren recE recS h =
+  foldMap (queryAttributeGroupChildren recE) (hookAttrs h) <>
+  case hookBody h of
+    HookExpr e -> recE e
+    HookBlock ss -> foldMap recS ss
+    HookAbstract -> mempty
 
 queryStringPartChildren :: Monoid m => (Expr a -> m) -> StringPart a -> m
 queryStringPartChildren recE = \case
@@ -569,15 +583,10 @@ queryClassMemberChildren recE recS = \case
   MemberProperty p ->
     foldMap (queryAttributeGroupChildren recE) (propAttrs p) <>
     foldMap (maybe mempty recE . snd) (propItems p) <>
-    foldMap (\h ->
-      foldMap (queryAttributeGroupChildren recE) (hookAttrs h) <>
-      case hookBody h of
-        HookExpr e -> recE e
-        HookBlock ss -> foldMap recS ss
-        HookAbstract -> mempty) (propHooks p)
+    foldMap (queryHookChildren recE recS) (propHooks p)
   MemberMethod m ->
     foldMap (queryAttributeGroupChildren recE) (methodAttrs m) <>
-    foldMap (queryParamChildren recE) (methodParams m) <>
+    foldMap (queryParamChildren recE recS) (methodParams m) <>
     maybe mempty (foldMap recS) (methodBody m)
   MemberConst c ->
     foldMap (queryAttributeGroupChildren recE) (constAttrs c) <>
@@ -625,7 +634,7 @@ stmtChildren recE recS = \case
     foldMap (recE . snd) (constItems c)
   StmtFunction _ fn ->
     foldMap (queryAttributeGroupChildren recE) (funcAttrs fn) <>
-    foldMap (queryParamChildren recE) (funcParams fn) <>
+    foldMap (queryParamChildren recE recS) (funcParams fn) <>
     foldMap recS (funcBody fn)
   StmtClass _ cd ->
     foldMap (queryAttributeGroupChildren recE) (classAttrs cd) <>
