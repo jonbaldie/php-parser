@@ -43,6 +43,7 @@ module Language.PHP.Parser.Lexer
   , rawIdentifier
   , variableName
   , qualifiedName
+  , namespaceName
   , isReservedClassName
   , reservedClassNames
   -- * Keywords
@@ -443,6 +444,14 @@ qualifiedName :: Parser (QualifiedName Span)
 qualifiedName = M.label "qualified name" $ lexeme $ withSpan $ M.try $
   qualifiedNameBody rawIdentifier $ \kind first ->
     kind /= NameUnqualified || not (isKeyword first)
+
+-- | Namespace name in a namespace declaration. PHP allows any keyword as a
+-- namespace segment, including a sole unqualified keyword such as @list@,
+-- but forbids @namespace@ itself as the namespace name (Issue #427).
+namespaceName :: Parser (QualifiedName Span)
+namespaceName = M.label "namespace name" $ lexeme $ withSpan $ M.try $
+  qualifiedNameBody rawIdentifier $ \kind first ->
+    kind /= NameUnqualified || T.toLower first /= "namespace"
 
 -- | Numeric literals: supports decimal, hex 0x, octal 0o/0, binary 0b, and underscores.
 literalInt :: Parser (Literal Span)

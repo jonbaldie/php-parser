@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Accept an unqualified keyword as a namespace name (e.g. `namespace list;`, `namespace class;`), matching PHP, where any keyword may be a namespace segment. `namespace` itself remains rejected as a namespace name, and keywords stay rejected as unqualified names in other positions such as `use` clauses and expressions (#427).
+
 * Accept property hooks on constructor-promoted properties (PHP 8.4). A hook list alone promotes a parameter, as does `final` combined with one; readonly, bodyless, empty and duplicate hook lists, and promotion outside a non-abstract constructor, remain rejected. Pretty-printing and the fold traversals and queries include the hooks (#426).
 
 * **Breaking:** `Param` gains a `paramHooks :: [PropertyHook a]` field after `paramDefault`. Code that constructs or positionally matches `Param` must supply it (`[]` for a parameter without hooks) (#426).

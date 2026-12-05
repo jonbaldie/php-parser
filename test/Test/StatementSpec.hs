@@ -564,6 +564,36 @@ statementTests = testGroup "Statement & Declaration Specifications"
       assertParsesOk "<?php namespace\\MY_CONST;"
       assertParsesOk "<?php namespace\\Foo::$bar = 1;"
 
+  , testCase "Issue 427 reproducer: keyword namespace names" $ do
+      forM_ [ "<?php namespace list;"
+            , "<?php namespace List;"
+            , "<?php namespace class;"
+            , "<?php namespace list { echo 1; }"
+            , "<?php namespace class { echo 1; }"
+            , "<?php namespace list\\Foo;"
+            , "<?php namespace Foo\\list;"
+            , "<?php namespace Foo\\namespace;"
+            ] assertParsesOk
+      case parseProgram "test.php" "<?php namespace list;" of
+        Left err -> assertFailure (show (formatParseError err))
+        Right ast -> case parseProgram "test.php" (prettyPrint ast) of
+          Left err -> assertFailure (show (formatParseError err))
+          Right reparsed -> assertEqual "keyword namespace round-trip" (stripAnnotations ast) (stripAnnotations reparsed)
+      case parseProgram "test.php" "<?php namespace list;" of
+        Left err -> assertFailure (show (formatParseError err))
+        Right (Program _ [StmtNamespace _ (Just (QualifiedName _ kind parts)) Nothing]) -> do
+          assertEqual "namespace name kind" NameUnqualified kind
+          assertEqual "namespace name parts" ["list"] parts
+        Right ast -> assertFailure ("Expected namespace statement, got: " ++ show ast)
+      -- PHP forbids `namespace` itself as a namespace name (any case), and
+      -- fully-qualified or relative names as the namespace name.
+      assertParsesFail "<?php namespace namespace;"
+      assertParsesFail "<?php namespace Namespace;"
+      assertParsesFail "<?php namespace \\Foo;"
+      assertParsesFail "<?php namespace namespace\\Foo;"
+      -- A bare keyword stays rejected outside namespace declarations.
+      assertParsesFail "<?php use list;"
+
   , testCase "Issue 33 reproducer: parseGroupUse with trailing commas" $ do
       assertParsesOk "<?php use Foo\\{Bar, Baz,};"
       assertParsesOk "<?php use Foo\\{Bar,};"
