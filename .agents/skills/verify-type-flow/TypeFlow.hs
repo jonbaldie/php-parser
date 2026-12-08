@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 import Control.Monad (replicateM)
+import Data.List (nub)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Language.PHP (parseProgram)
@@ -9,7 +10,7 @@ import Language.PHP.Parser.Lexer (runPHPParser)
 import Language.PHP.Parser.Type (parseType)
 import SourceCheck
 
-data Atom = A | B | Nullable | Group deriving (Eq, Show)
+data Atom = A | B | C | Nullable | Group deriving (Eq, Show)
 data Op = Union | Intersection deriving (Eq, Show)
 
 data Shape = Simple | Optional | Dnf | UnionShape | IntersectionShape deriving (Eq, Show)
@@ -17,22 +18,32 @@ data Shape = Simple | Optional | Dnf | UnionShape | IntersectionShape deriving (
 renderAtom :: Atom -> Text
 renderAtom A = "A"
 renderAtom B = "B"
+renderAtom C = "C"
 renderAtom Nullable = "?A"
-renderAtom Group = "(A&B)"
+renderAtom Group = "(C&D)"
 
 renderOp :: Op -> Text
 renderOp Union = "|"
 renderOp Intersection = "&"
 
+distinct :: Eq a => [a] -> Bool
+distinct xs = length xs == length (nub xs)
+
 expectedShape :: [Atom] -> [Op] -> Maybe Shape
 expectedShape [atom] [] = Just $ case atom of
   A -> Simple
   B -> Simple
+  C -> Simple
   Nullable -> Optional
   Group -> Dnf
 expectedShape atoms ops
-  | all (== Union) ops && Nullable `notElem` atoms = Just UnionShape
-  | all (== Intersection) ops && all (`elem` [A, B]) atoms = Just IntersectionShape
+  | all (== Union) ops
+    && Nullable `notElem` atoms
+    && distinct atoms
+    && not (Group `elem` atoms && C `elem` atoms) = Just UnionShape
+  | all (== Intersection) ops
+    && all (`elem` [A, B, C]) atoms
+    && distinct atoms = Just IntersectionShape
   | otherwise = Nothing
 
 shape :: Type a -> Shape
@@ -59,8 +70,21 @@ generated :: [Check]
 generated =
   [ caseFor atoms ops
   | size <- [1..3]
-  , atoms <- replicateM size [A, B, Nullable, Group]
+  , atoms <- replicateM size [A, B, C, Nullable, Group]
   , ops <- replicateM (size - 1) [Union, Intersection]
+  ]
+
+compoundCases :: [Check]
+compoundCases =
+  [ program ("param " ++ T.unpack typ) expected ("<?php function f(" <> typ <> " $x) {}")
+  | (typ, expected) <-
+      [ ("?null", False), ("?mixed", False), ("?void", False), ("?never", False)
+      , ("?true", True), ("?false", True)
+      , ("true|false", False), ("true|null", True), ("false|null", True)
+      , ("void|int", False), ("never|int", False), ("mixed|int", False)
+      , ("mixed&A", False), ("int&A", False), ("object|A", False)
+      , ("bool|true", False), ("iterable|array", False), ("(A&B)|(B&A)", False)
+      ]
   ]
 
 contextCases :: [Check]
@@ -82,4 +106,4 @@ staticModifierCase = Check "static is a modifier, not a property type" $ pure $
     result -> Just ("unexpected parse: " ++ show result)
 
 main :: IO ()
-main = runChecks (generated ++ contextCases ++ [staticModifierCase])
+main = runChecks (generated ++ compoundCases ++ contextCases ++ [staticModifierCase])

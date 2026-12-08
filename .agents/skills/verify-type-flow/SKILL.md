@@ -13,7 +13,7 @@ From the repository root run:
 bash .agents/skills/state-check-support/run-haskell.sh .agents/skills/verify-type-flow/TypeFlow.hs
 ```
 
-The check enumerates one to three atoms chosen from two simple names, a nullable name, and a parenthesized intersection, joined by union or intersection operators. It checks both acceptance and AST shape through the real `parseType`. Eleven additional checks cover selected property and constant contexts, including that `public static $x` parses `static` as a modifier rather than a type. Baseline: 303 cases, zero failures. Mismatches print the type and actual result; exit 1 indicates failure and build failures are nonzero.
+The check enumerates one to three atoms chosen from three simple names, a nullable name, and a parenthesized intersection, joined by union or intersection operators, rejecting duplicate or redundant members. It checks both acceptance and AST shape through the real `parseType`. Eighteen additional checks cover compound and nullable built-in restrictions, and eleven checks cover selected property and constant contexts, including that `public static $x` parses `static` as a modifier rather than a type. Baseline: 584 cases, zero failures. Mismatches print the type and actual result; exit 1 indicates failure and build failures are nonzero.
 
 This is bounded testing, not an unbounded proof or a PHP runtime oracle. It does not cover arbitrary names, all nested forms, every type context, or PHP's complete semantic type restrictions.
 

@@ -152,7 +152,7 @@ allMutations =
       "nullable-mixed-parameter"
       "?mixed"
       "Type mixed cannot be marked as nullable since mixed already includes null"
-      (KnownFalseAccept "the library accepts `?mixed`")
+      Caught
   , Mutation
       { mutationName = "variadic-parameter-with-default"
       , mutationFeature = "functions"
