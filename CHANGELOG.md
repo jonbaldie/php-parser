@@ -1,12 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.17.0
+
+* **Breaking:** `Param` gains a `paramHooks :: [PropertyHook a]` field after `paramDefault`. Code that constructs or positionally matches `Param` must supply it (`[]` for a parameter without hooks) (#426).
+
+* **AST addition:** `ExprDynamicStaticPropertyFetch` represents expression-valued static property names such as `Foo::${$name}`. Exhaustive matches on `Expr` need to handle the new constructor (#442).
+
+* Match PHP 8.2–8.5 when validating nullable, union, intersection, and DNF types, including duplicate members and PHP's ASCII-only case comparison (#475).
+
+* Check control flow within its lexical scope and reject invalid property declarations, argument order, write targets, and postfix expressions. Reject nested bare `const` without changing standalone declaration parsing (#476).
+
+* Parse and pretty-print dynamic static property access and curly string interpolation, including method calls and dynamic indices (#442–#444).
 
 * Accept an unqualified keyword as a namespace name (e.g. `namespace list;`, `namespace class;`), matching PHP, where any keyword may be a namespace segment. `namespace` itself remains rejected as a namespace name, and keywords stay rejected as unqualified names in other positions such as `use` clauses and expressions (#427).
 
 * Accept property hooks on constructor-promoted properties (PHP 8.4). A hook list alone promotes a parameter, as does `final` combined with one; readonly, bodyless, empty and duplicate hook lists, and promotion outside a non-abstract constructor, remain rejected. Pretty-printing and the fold traversals and queries include the hooks (#426).
-
-* **Breaking:** `Param` gains a `paramHooks :: [PropertyHook a]` field after `paramDefault`. Code that constructs or positionally matches `Param` must supply it (`[]` for a parameter without hooks) (#426).
 
 ## 0.1.16.0
 
