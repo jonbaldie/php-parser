@@ -3129,6 +3129,227 @@ expressionTests = testGroup "Expression Specifications"
             , "<?php $x = (exit(...))(0);"
             ] assertRoundTripsProgram
       ]
+
+  , testGroup "Dynamic static property fetch and static call (Issue #442)"
+      [ testCase "accepts and round-trips dynamic static fetches and calls" $ do
+          forM_
+            [ "<?php $x = Foo::${'bar'};"
+            , "<?php $x = Foo::${$k};"
+            , "<?php $x = Foo::${'bar'}();"
+            , "<?php $x = (new Foo())::${'K'};"
+            , "<?php $x = $cls::${'K'};"
+            , "<?php $x = Foo::$$k;"
+            , "<?php $x = Foo::$$$k;"
+            , "<?php $x = Foo::$${'bar'};"
+            , "<?php $x = Foo::${$k}();"
+            , "<?php $x = Foo::$$k();"
+            , "<?php $x = Foo::${'bar'}(...);"
+            , "<?php $x = Foo::${'a' . 'b'};"
+            , "<?php Foo::${'bar'} = 1;"
+            , "<?php Foo::$$k = 1;"
+            , "<?php unset(Foo::${'bar'});"
+            , "<?php Foo::${'bar'}++;"
+            , "<?php $x =& Foo::${'bar'};"
+            , "<?php $x = new Foo::${'bar'}();"
+            , "<?php $x = new Foo::$$k();"
+            , "<?php $x = $a instanceof Foo::${'bar'};"
+            , "<?php $x = $a instanceof Foo::$$k;"
+            , "<?php $x = (Foo::${'bar'})();"
+            , "<?php $x = Foo::${'bar'}[0];"
+            , "<?php $x = static::${'bar'};"
+            , "<?php $x = Foo::$ {'bar'};"
+            , "<?php $x = Foo::$bar;"
+            , "<?php $x = Foo::$bar();"
+            , "<?php $x = Foo::{$k};"
+            , "<?php $x = $o->${'m'}();"
+            ] $ \src -> case parseProgram "issue442.php" src of
+              Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+              Right ast -> case parseProgram "issue442.php" (prettyPrint ast) of
+                Left err -> assertFailure (T.unpack src ++ " reparse failed: " ++ show (formatParseError err))
+                Right reparsed -> assertEqual (T.unpack src ++ " round-trip")
+                  (stripAnnotations ast) (stripAnnotations reparsed)
+
+      , testCase "parenthesized call on dynamic static property stays distinct from static call" $ do
+          callOnProp <- case parseExpression "issue442.php" "(Foo::${'bar'})()" of
+            Left err -> assertFailure (show (formatParseError err)) >> fail "unreachable"
+            Right e -> pure e
+          staticCall <- case parseExpression "issue442.php" "Foo::${'bar'}()" of
+            Left err -> assertFailure (show (formatParseError err)) >> fail "unreachable"
+            Right e -> pure e
+          assertBool "call on property differs from static call"
+            (stripAnnotations callOnProp /= stripAnnotations staticCall)
+          assertEqual "parenthesized call keeps parens" "(Foo::${'bar'})()" (prettyPrintExpr callOnProp)
+          assertEqual "static call prints without parens" "Foo::${'bar'}()" (prettyPrintExpr staticCall)
+          assertRoundTripExpr callOnProp
+          assertRoundTripExpr staticCall
+
+      , testCase "folds and transforms visit dynamic static property names" $ do
+          case parseExpression "issue442.php" "$cls::${$k}" of
+            Left err -> assertFailure (show (formatParseError err))
+            Right expr -> do
+              assertEqual "collects target and name variables" ["cls", "k"] (allVariables expr)
+              let renamed = transformExpr (\case
+                    ExprVar a (SimpleVar sv (VarName vn "k")) ->
+                      ExprVar a (SimpleVar sv (VarName vn "renamed"))
+                    e -> e) expr
+              assertEqual "rewrites name variable" ["cls", "renamed"] (allVariables renamed)
+              assertRoundTripExpr renamed
+
+      , testCase "rejects invalid dynamic static property targets" $ do
+          forM_
+            [ "<?php $o?->c::${'bar'} = 1;"
+            , "<?php $x = Foo::${};"
+            , "<?php $x = Foo::$1;"
+            ] assertRejectsProgram
+      ]
+
+  , testGroup "Dollar-brace string interpolation expressions (Issue #443)"
+      [ testCase "accepts and round-trips dollar-brace expressions in strings, heredocs, and backticks" $ do
+          forM_
+            [ "<?php $x = \"a ${a + 1} b\";"
+            , "<?php $x = \"a ${a->b} c\";"
+            , "<?php $x = \"a ${a[0]} b\";"
+            , "<?php $x = \"a ${f()} b\";"
+            , "<?php $x = <<<EOT\n${a + 1}\nEOT;\n"
+            , "<?php $x = \"a ${a['k']} b\";"
+            , "<?php $x = \"a ${a[k]} b\";"
+            , "<?php $x = \"a ${a[1 + 2]} b\";"
+            , "<?php $x = \"a ${a[0] } b\";"
+            , "<?php $x = \"a ${a [0]} b\";"
+            , "<?php $x = \"a ${a [0][1]} b\";"
+            , "<?php $x = \"a ${a [0] + 1} b\";"
+            , "<?php $x = \"a ${ a} b\";"
+            , "<?php $x = \"a ${a } b\";"
+            , "<?php $x = \"a ${$a} b\";"
+            , "<?php $x = \"a ${$a + 1} b\";"
+            , "<?php $x = \"a ${'foo'} b\";"
+            , "<?php $x = \"a ${echo} b\";"
+            , "<?php $x = \"a ${list[0]} b\";"
+            , "<?php $x = \"a ${a +\n1} b\";"
+            , "<?php $x = <<<EOT\n${a[0]} and ${a + 1} and ${a [0]}\nEOT;\n"
+            , "<?php $x = <<<EOT\n    ${a +\n1}\n    EOT;\n"
+            , "<?php $x = `a ${a + 1} ${a[0]} b`;"
+            , "<?php $x = \"a ${a} b\";"
+            , "<?php $x = \"a $$name b\";"
+            , "<?php $x = \"a \\${1} $b\";"
+            , "<?php $x = \"a {\\$1} $b\";"
+            ] $ \src -> case parseProgram "issue443.php" src of
+              Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+              Right ast -> case parseProgram "issue443.php" (prettyPrint ast) of
+                Left err -> assertFailure (T.unpack src ++ " reparse failed (" ++ T.unpack (prettyPrint ast) ++ "): " ++ show (formatParseError err))
+                Right reparsed -> assertEqual (T.unpack src ++ " round-trip")
+                  (stripAnnotations ast) (stripAnnotations reparsed)
+
+      , testCase "disambiguates simple indexed interpolation from general dynamic variable expressions" $ do
+          let parseExprOrFail src = case parseExpression "issue443.php" src of
+                Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err)) >> fail "unreachable"
+                Right e -> pure e
+
+          simpleVar <- parseExprOrFail "\"${a}\""
+          curlyVar <- parseExprOrFail "\"{$a}\""
+          assertEqual "${a} matches {$a}" (stripAnnotations curlyVar) (stripAnnotations simpleVar)
+
+          spacedIdent <- parseExprOrFail "\"${a }\""
+          curlyDynIdent <- parseExprOrFail "\"{${a}}\""
+          assertEqual "${a } parses as dynamic variable {${a}}" (stripAnnotations curlyDynIdent) (stripAnnotations spacedIdent)
+          assertBool "${a } differs from {$a}" (stripAnnotations spacedIdent /= stripAnnotations curlyVar)
+
+          indexedVar <- parseExprOrFail "\"${a[0]}\""
+          curlyIndexed <- parseExprOrFail "\"{$a[0]}\""
+          assertEqual "${a[0]} matches {$a[0]}" (stripAnnotations curlyIndexed) (stripAnnotations indexedVar)
+
+          indexedConstKey <- parseExprOrFail "\"${a[k]}\""
+          curlyConstKey <- parseExprOrFail "\"{$a[k]}\""
+          assertEqual "${a[k]} uses constant key expression like {$a[k]}" (stripAnnotations curlyConstKey) (stripAnnotations indexedConstKey)
+
+          spacedIndexed <- parseExprOrFail "\"${a [0]}\""
+          curlyDynIndexed <- parseExprOrFail "\"{${a[0]}}\""
+          assertEqual "${a [0]} parses as dynamic variable {${a[0]}}" (stripAnnotations curlyDynIndexed) (stripAnnotations spacedIndexed)
+          assertBool "${a [0]} differs from {$a[0]}" (stripAnnotations spacedIndexed /= stripAnnotations curlyIndexed)
+
+          dollarBraceVarVar <- parseExprOrFail "\"${$a}\""
+          curlyVarVar <- parseExprOrFail "\"{$$a}\""
+          literalDollarVar <- parseExprOrFail "\"$$a\""
+          assertEqual "${$a} matches {$$a}" (stripAnnotations curlyVarVar) (stripAnnotations dollarBraceVarVar)
+          assertBool "${$a} differs from literal-dollar $$a" (stripAnnotations dollarBraceVarVar /= stripAnnotations literalDollarVar)
+
+          addExpr <- parseExprOrFail "\"${a + 1}\""
+          curlyAddDyn <- parseExprOrFail "\"{${a + 1}}\""
+          assertEqual "${a + 1} matches {${a + 1}}" (stripAnnotations curlyAddDyn) (stripAnnotations addExpr)
+
+          assertEqual "allVariables on ${a[$k]}" ["a", "k"] . allVariables =<< parseExprOrFail "\"${a[$k]}\""
+          assertEqual "allVariables on ${a + $b}" ["b"] . allVariables =<< parseExprOrFail "\"${a + $b}\""
+
+      , testCase "rejects invalid dollar-brace interpolations" $ do
+          forM_
+            [ "<?php $x = \"${a[0][1]}\";"
+            , "<?php $x = \"${a[0] + 1}\";"
+            , "<?php $x = \"${a[0]->b}\";"
+            , "<?php $x = \"${a[]}\";"
+            , "<?php $x = \"${}\";"
+            , "<?php $x = \"${ }\";"
+            , "<?php $x = \"${echo }\";"
+            , "<?php $x = \"${\";"
+            ] assertRejectsProgram
+      ]
+
+  , testGroup "Curly string interpolation variable restriction (Issue #444)"
+      [ testCase "rejects non-variable expressions in curly interpolation" $ do
+          forM_
+            [ "<?php $x = \"a {$a + 1} b\";"
+            , "<?php $x = \"a {$a . $b} c\";"
+            , "<?php $x = <<<EOT\n{$a + 1}\nEOT;\n"
+            , "<?php $x = \"a {$a ? 'b' : 'c'} d\";"
+            , "<?php $x = `a {$a + 1} b`;"
+            , "<?php $x = \"{$a ?? $b}\";"
+            , "<?php $x = \"{$a = 1}\";"
+            , "<?php $x = \"{$a++}\";"
+            , "<?php $x = \"{$a++->b}\";"
+            , "<?php $x = \"{$a instanceof Foo}\";"
+            , "<?php $x = \"{$a |> $f}\";"
+            , "<?php $x = \"{$cls::C}\";"
+            , "<?php $x = \"{$cls::{$c}}\";"
+            , "<?php $x = \"{$cls::class}\";"
+            , "<?php $x = \"{$a::C::D}\";"
+            , "<?php $x = \"{$a[]}\";"
+            , "<?php $x = \"{$a[][0]}\";"
+            , "<?php $x = \"{$a->b[]}\";"
+            , "<?php $x = \"{${'a'} + 1}\";"
+            , "<?php $x = \"{$a?->m(...)}\";"
+            , "<?php $x = \"{$}\";"
+            , "<?php $x = \"{$1}\";"
+            ] assertRejectsProgram
+
+      , testCase "accepts and round-trips valid curly variable expressions" $ do
+          forM_
+            [ "<?php $x = \"a {$a->b} c\";"
+            , "<?php $x = \"a {$a[0]} b\";"
+            , "<?php $x = \"a {$a[1 + 2]} b\";"
+            , "<?php $x = \"a {$a->m(1 + 2)->p[0]} b\";"
+            , "<?php $x = \"a {$a?->m(1 + 2)} b\";"
+            , "<?php $x = \"a {$a->{$b + 1}} b\";"
+            , "<?php $x = \"a {$a()()} b\";"
+            , "<?php $x = \"a {$a(...)} b\";"
+            , "<?php $x = \"a {$$a} b\";"
+            , "<?php $x = \"a {${a + 1}} b\";"
+            , "<?php $x = \"a {${'a'}->b} b\";"
+            , "<?php $x = \"a {$cls::$p} b\";"
+            , "<?php $x = \"a {$cls::${'p'}} b\";"
+            , "<?php $x = \"a {$cls::m()} b\";"
+            , "<?php $x = \"a {$cls::{$m}()} b\";"
+            , "<?php $x = \"a {$cls::C[0]} b\";"
+            , "<?php $x = \"a {$cls::C->p} b\";"
+            , "<?php $x = \"a {$cls::{$c}[0]} b\";"
+            , "<?php $x = \"a {$cls::C::$p} b\";"
+            , "<?php $x = <<<EOT\n{$a->m(\n1 + 2)}\nEOT;\n"
+            , "<?php $x = `a {$a->b} c`;"
+            ] $ \src -> case parseProgram "issue444.php" src of
+              Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+              Right ast -> case parseProgram "issue444.php" (prettyPrint ast) of
+                Left err -> assertFailure (T.unpack src ++ " reparse failed: " ++ show (formatParseError err))
+                Right reparsed -> assertEqual (T.unpack src ++ " round-trip")
+                  (stripAnnotations ast) (stripAnnotations reparsed)
+      ]
   ]
 
 assertRoundTripsProgram :: Text -> Assertion
