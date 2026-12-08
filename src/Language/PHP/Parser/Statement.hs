@@ -1476,9 +1476,6 @@ matchThisProp propName = \case
     Just (Any (any (exprReferencesThisProp propName . argExpr) args))
   _                    -> Nothing
   where
-    isThisVar (ExprVar _ (SimpleVar _ (VarName _ "this"))) = True
-    isThisVar _ = False
-
     memberMatchesProp name (MemberIdent (Ident _ n)) = n == name
     -- PHP can fold more member names than we can prove here. An unknown
     -- name cannot establish that the property is virtual.
