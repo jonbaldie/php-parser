@@ -698,8 +698,12 @@ parseExprWithGrammar grammar = parseExprRec
           mStatus <- optional (parens (optional parseExprRec))
           pure (\sp -> ExprExit sp kind (join mStatus))
 
-    parseConstFetch = withSpan $ do
+    parseConstFetch = withSpan $ M.try $ do
       qn <- parseClassName
+      case qn of
+        QualifiedName _ NameUnqualified [name] | T.toLower name == "static" ->
+          void (lookAhead (symbol "::"))
+        _ -> pure ()
       pure (\sp -> ExprConstFetch sp qn)
 
     -- PHP permits @readonly@ as a direct function call target when followed by @(@.
@@ -805,7 +809,9 @@ parseExprWithGrammar grammar = parseExprRec
     -- class name, a 'parseNewVariable', or any parenthesized expression.
     -- Calls, class constants and literals need parentheses (Issue #393).
     parseClassNameReference =
-      parseParenthesized <|> parseNewVariable <|> parseConstFetch
+      parseParenthesized <|> parseNewVariable <|> withSpan (do
+        qn <- parseClassName
+        pure (\sp -> ExprConstFetch sp qn))
 
     parseMatch = withSpan $ do
       _ <- keyword "match"

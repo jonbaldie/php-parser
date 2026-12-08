@@ -200,7 +200,7 @@ expressionTests = testGroup "Expression Specifications"
   , testCase "instanceof accepts class name references (Issue #393)" $ do
       let cases =
             [ ("$x instanceof A", "$x instanceof (A)")
-            , ("$x instanceof static", "$x instanceof (static)")
+            , ("$x instanceof static", "$x instanceof static")
             , ("$x instanceof \\A\\B", "$x instanceof (\\A\\B)")
             , ("$x instanceof $a", "$x instanceof ($a)")
             , ("$x instanceof $$a", "$x instanceof ($$a)")
