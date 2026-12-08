@@ -2043,6 +2043,26 @@ statementTests = testGroup "Statement & Declaration Specifications"
         , "<?php trait T { abstract public function f(); }"
         , "<?php abstract class C { abstract public int $x { get; } }"
         ]
+
+    , testCase "Reject promoted property redeclared as class property (Issue #459)" $ do
+      mapM_ assertParsesFail
+        [ "<?php class C { public int $x; public function __construct(public int $x) {} }"
+        , "<?php class C { public function __construct(public int $x) {} private int $x; }"
+        , "<?php class C { public int $x; public function __CONSTRUCT(public int $x) {} }"
+        , "<?php class C { public int $x; public function __construct($x { get => 1; }) {} }"
+        , "<?php class C { public int $x; public function __construct(private(set) int $x) {} }"
+        , "<?php class C { public int $x; public function __construct(readonly int $x) {} }"
+        , "<?php class C { public static int $x; public function __construct(public int $x) {} }"
+        , "<?php class C { public int $a, $x; public function __construct(public int $x) {} }"
+        , "<?php $o = new class { public int $x; public function __construct(public int $x) {} };"
+        , "<?php trait T { public int $x; public function __construct(public int $x) {} }"
+        ]
+      mapM_ assertParsesOk
+        [ "<?php class C { public int $x; public function __construct(int $x) {} }"
+        , "<?php class C { public int $x; public function __construct(public int $X) {} }"
+        , "<?php class C { public int $y; public function __construct(public int $x) {} }"
+        , "<?php $o = new class { public int $x; public function __construct(int $x) {} };"
+        ]
   ]
 
 
