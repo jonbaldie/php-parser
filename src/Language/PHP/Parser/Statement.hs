@@ -110,7 +110,7 @@ parseRegion PhpRegion =
     isEof <- (True <$ M.lookAhead M.eof) <|> pure False
     if isEof
       then pure []
-      else (:) <$> parseStmt <*> parseCodeChunks)
+      else (:) <$> parseStmtWithConst <*> parseCodeChunks)
 parseRegion (HtmlRegion k) = do
   (sp, html) <- spanned takeUntilPhpTag
   let htmlStmts = if null html then [] else [StmtInlineHtml sp (T.pack html)]
@@ -176,12 +176,12 @@ parseShortEchoBody = do
 -- non-empty HTML chunks become 'StmtInlineHtml' nodes. A bare open tag inside
 -- code is a parse error (Issue #271), not a silent transition.
 parseMixedBody :: Parser [Stmt Span]
-parseMixedBody = concat <$> M.many parseMixedBodyElement
+parseMixedBody = parseMixedBodyWith parseStmt
 
-parseMixedBodyElement :: Parser [Stmt Span]
-parseMixedBodyElement =
+parseMixedBodyWith :: Parser (Stmt Span) -> Parser [Stmt Span]
+parseMixedBodyWith stmtParser = concat <$> M.many (
   parseHtmlChunk
-  <|> ((\s -> [s]) <$> parseStmt)
+  <|> ((\s -> [s]) <$> stmtParser))
   where
     -- A close tag returns the parser to HTML mode: the inline HTML that
     -- follows ends at the next tag, which alone may open the next region.
@@ -213,16 +213,22 @@ takeUntilPhpTag = do
 
 -- | Parse a single statement.
 parseStmt :: Parser (Stmt Span)
-parseStmt = do
-  stmt <- withStatement parseStmtCore
+parseStmt = parseStmtWith False
+
+parseStmtWithConst :: Parser (Stmt Span)
+parseStmtWithConst = parseStmtWith True
+
+parseStmtWith :: Bool -> Parser (Stmt Span)
+parseStmtWith allowConst = do
+  stmt <- withStatement (parseStmtCore allowConst)
   case stmt of
     StmtDeclare {} -> pure ()
     StmtEmpty {} -> markNonDeclareContent
     _ -> markNonDeclareContent *> markNamespaceBlockingContent
   pure stmt
 
-parseStmtCore :: Parser (Stmt Span)
-parseStmtCore =
+parseStmtCore :: Bool -> Parser (Stmt Span)
+parseStmtCore allowConst =
   parseNamespace
   <|> parseUse
   <|> parseClass
@@ -230,7 +236,7 @@ parseStmtCore =
   <|> parseTrait
   <|> parseEnum
   <|> parseFunction
-  <|> parseConstStmt
+  <|> (if allowConst then parseConstStmt else M.empty)
   <|> parseIf
   <|> parseWhile
   <|> parseDoWhile
@@ -675,7 +681,7 @@ parseNamespace = withSpan $ do
   enterNamespace form
   case form of
     BracketedNamespace -> do
-      stmts <- braces parseMixedBody
+      stmts <- braces (parseMixedBodyWith parseStmtWithConst)
       pure (\sp -> StmtNamespace sp mName (Just stmts))
     UnbracketedNamespace -> pure (\sp -> StmtNamespace sp mName Nothing)
   where
