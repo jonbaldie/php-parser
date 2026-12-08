@@ -146,14 +146,15 @@ isNonUnpackableLiteral = \case
 -- take a reference to a temporary expression or any part of a nullsafe chain.
 isReferenceable :: Expr a -> Bool
 isReferenceable e = not (hasNullsafe e) && case e of
-  ExprVar {}                         -> True
-  ExprArrayAccess _ base _           -> isDereferenceable base
-  ExprPropertyFetch _ base _         -> isDereferenceable base
-  ExprStaticPropertyFetch _ target _ -> isStaticTargetAssignable target
-  ExprCall {}                        -> True
-  ExprMethodCall _ base _ _          -> not (hasNullsafe base)
-  ExprStaticCall _ target _ _        -> isStaticTargetAssignable target
-  _                                  -> False
+  ExprVar {}                                -> True
+  ExprArrayAccess _ base _                  -> isDereferenceable base
+  ExprPropertyFetch _ base _                -> isDereferenceable base
+  ExprStaticPropertyFetch _ target _        -> isStaticTargetAssignable target
+  ExprDynamicStaticPropertyFetch _ target _ -> isStaticTargetAssignable target
+  ExprCall {}                               -> True
+  ExprMethodCall _ base _ _                 -> not (hasNullsafe base)
+  ExprStaticCall _ target _ _               -> isStaticTargetAssignable target
+  _                                         -> False
 
 -- | Whether an expression can be written to by an assignment.
 --
@@ -232,6 +233,7 @@ hasEmptyReadDim = \case
   ExprNullsafeMethodCall _ base _ _  -> hasEmptyReadDim base
   ExprCall _ base _                  -> hasEmptyReadDim base
   ExprStaticPropertyFetch _ target _ -> hasEmptyReadDimTarget target
+  ExprDynamicStaticPropertyFetch _ target _ -> hasEmptyReadDimTarget target
   ExprStaticCall _ target _ _        -> hasEmptyReadDimTarget target
   _                                  -> False
   where
@@ -251,6 +253,7 @@ isWritable = \case
   ExprArrayAccess _ base _           -> isDereferenceable base
   ExprPropertyFetch _ base _         -> isDereferenceable base
   ExprStaticPropertyFetch _ target _ -> isStaticTargetAssignable target
+  ExprDynamicStaticPropertyFetch _ target _ -> isStaticTargetAssignable target
   _                                  -> False
 
 -- | Whether an expression can be dereferenced as the base of a writable
@@ -262,6 +265,7 @@ isDereferenceable = \case
   ExprArrayAccess _ base _           -> isDereferenceable base
   ExprPropertyFetch _ base _         -> isDereferenceable base
   ExprStaticPropertyFetch _ target _ -> isStaticTargetAssignable target
+  ExprDynamicStaticPropertyFetch _ target _ -> isStaticTargetAssignable target
   ExprCall {}                        -> True
   ExprMethodCall _ base _ _          -> not (hasNullsafe base)
   ExprStaticCall _ target _ _        -> isStaticTargetAssignable target
@@ -296,6 +300,7 @@ hasNullsafe = \case
   ExprMethodCall _ base _ _    -> hasNullsafe base
   ExprArrayAccess _ base _     -> hasNullsafe base
   ExprStaticPropertyFetch _ target _ -> hasNullsafeClassTarget target
+  ExprDynamicStaticPropertyFetch _ target _ -> hasNullsafeClassTarget target
   ExprStaticCall _ target _ _  -> hasNullsafeClassTarget target
   _                            -> False
   where
@@ -781,14 +786,13 @@ parseGroupedExprWithGrammar grammar = parseGroupedExpr
           (targetSp, target) <- spanned parseStaticTarget
           classTarget <- staticAccessTarget baseExpr
           case target of
-            Left varName -> do
+            Left var -> do
               mArgs <- optional (spanned (parseCallArgsWith parseExprRec))
               let sp = combineSpans (annotation baseExpr) (maybe targetSp fst mArgs)
               case mArgs of
-                Nothing -> pure (ExprStaticPropertyFetch sp classTarget varName)
+                Nothing -> mkStaticPropertyFetch sp classTarget var
                 Just (_, args) ->
-                  let varExpr = ExprVar (annotation varName)
-                                  (SimpleVar (annotation varName) varName)
+                  let varExpr = ExprVar (annotation var) var
                   in pure (ExprStaticCall sp classTarget (MemberExpr varExpr) args)
             Right constOrMethod -> do
               mArgs <- optional (spanned (parseCallArgsWith parseExprRec))
@@ -813,8 +817,14 @@ parseGroupedExprWithGrammar grammar = parseGroupedExpr
           let sp = combineSpans (annotation baseExpr) spEnd
           pure (ExprCall sp baseExpr args)
 
+    mkStaticPropertyFetch sp classTarget = \case
+      SimpleVar _ varName -> pure (ExprStaticPropertyFetch sp classTarget varName)
+      DynamicVar varSp inner -> do
+        moveTrivia varSp (annotation inner)
+        pure (ExprDynamicStaticPropertyFetch sp classTarget inner)
+
     parseStaticTarget =
-      (Left <$> variableName)
+      (Left <$> parseVar)
       <|> (Right <$> parseClassConstName)
 
     parseClassConstName =
@@ -962,10 +972,10 @@ parseGroupedExprWithGrammar grammar = parseGroupedExpr
         parseNamedStaticProp = do
           qn <- parseClassName
           _ <- doubleColon
-          vn <- variableName
-          let sp = combineSpans (annotation qn) (annotation vn)
+          v <- parseVar
+          let sp = combineSpans (annotation qn) (annotation v)
           target <- staticAccessTarget (ExprConstFetch (annotation qn) qn)
-          pure (ExprStaticPropertyFetch sp target vn)
+          mkStaticPropertyFetch sp target v
 
         chainNewVariable base = do
           mNext <- optional (parseNewVariableStep base)
@@ -993,9 +1003,9 @@ parseGroupedExprWithGrammar grammar = parseGroupedExpr
 
             parseStaticProp = do
               _ <- doubleColon
-              vn <- variableName
-              let sp = combineSpans (annotation base) (annotation vn)
-              pure (ExprStaticPropertyFetch sp (toClassTarget base) vn)
+              v <- parseVar
+              let sp = combineSpans (annotation base) (annotation v)
+              mkStaticPropertyFetch sp (toClassTarget base) v
 
             parseArr = do
               _ <- symbol "["
@@ -1062,16 +1072,16 @@ parseGroupedExprWithGrammar grammar = parseGroupedExpr
     parseVariableExpr = withSpan $ do
       v <- parseVar
       pure (\sp -> ExprVar sp v)
+
+    parseVar = parseSimple <|> parseDynamic
       where
-        parseVar = parseSimple <|> parseDynamic
         parseSimple = withSpan $ M.try $ do
           vn <- variableName
           pure (\sp -> SimpleVar sp vn)
         parseDynamic = withSpan $ do
           _ <- symbol "$"
-          inner <- parseBraced <|> parseVariableExpr
+          inner <- braces parseExprRec <|> parseVariableExpr
           pure (\sp -> DynamicVar sp inner)
-        parseBraced = braces parseExprRec
 
     parseNonDereferenceableLiteral = withSpan $ do
       lit <- literalFloat <|> literalInt <|> literalHeredocOrNowdoc parseExprRec

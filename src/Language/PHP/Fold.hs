@@ -131,6 +131,11 @@ transformExpr f = f . \case
           ClassTargetExpr e -> ClassTargetExpr (transformExpr f e)
           t -> t
     in ExprStaticPropertyFetch a target' var
+  ExprDynamicStaticPropertyFetch a target nameExpr ->
+    let target' = case target of
+          ClassTargetExpr e -> ClassTargetExpr (transformExpr f e)
+          t -> t
+    in ExprDynamicStaticPropertyFetch a target' (transformExpr f nameExpr)
   ExprClassConstFetch a target constName ->
     let target' = case target of
           ClassTargetExpr e -> ClassTargetExpr (transformExpr f e)
@@ -513,6 +518,8 @@ exprChildren recE recS expr = case expr of
     (case args of ArgsList as -> foldMap (queryArgChildren recE) as; FirstClassCallable -> mempty)
   ExprStaticPropertyFetch _ target _ ->
     case target of ClassTargetExpr e -> recE e; _ -> mempty
+  ExprDynamicStaticPropertyFetch _ target nameExpr ->
+    (case target of ClassTargetExpr e -> recE e; _ -> mempty) <> recE nameExpr
   ExprClassConstFetch _ target constName ->
     (case target of ClassTargetExpr e -> recE e; _ -> mempty) <>
     (case constName of ConstNameDynamic e -> recE e; _ -> mempty)

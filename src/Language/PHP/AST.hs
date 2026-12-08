@@ -489,6 +489,7 @@ data Expr a
   | ExprNullsafePropertyFetch !a !(Expr a) !(MemberName a)
   | ExprStaticCall !a !(ClassTarget a) !(MemberName a) !(CallArgs a)
   | ExprStaticPropertyFetch !a !(ClassTarget a) !(VarName a)
+  | ExprDynamicStaticPropertyFetch !a !(ClassTarget a) !(Expr a) -- ^ Dynamic static property fetch: Foo::${'bar'}, Foo::$$k
   | ExprClassConstFetch !a !(ClassTarget a) !(ClassConstName a)
   | ExprArray !a ![ArrayItem a]
   | ExprList !a ![ArrayItem a]
@@ -777,6 +778,7 @@ instance HasAnnotation Expr where
     ExprNullsafePropertyFetch a _ _ -> a
     ExprStaticCall a _ _ _       -> a
     ExprStaticPropertyFetch a _ _ -> a
+    ExprDynamicStaticPropertyFetch a _ _ -> a
     ExprClassConstFetch a _ _    -> a
     ExprArray a _                -> a
     ExprList a _                 -> a
