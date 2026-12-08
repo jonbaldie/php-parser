@@ -965,9 +965,9 @@ parseConstModifier = do
       <|> (ConstFinal <$ keyword_ "final")
 
 -- | Constant item: name and initial value expression.
-parseConstItem :: Parser (Ident Span, Expr Span)
-parseConstItem = do
-  name <- classConstantIdentifier
+parseConstItemWith :: Parser (Ident Span) -> Parser (Ident Span, Expr Span)
+parseConstItemWith parseName = do
+  name <- parseName
   _ <- symbol "="
   val <- parseExpr
   pure (name, val)
@@ -985,7 +985,7 @@ parseConstDecl = withSpan $ do
     Just typ | Just bad <- disallowedConstantType typ ->
       modifierError ("Class constant cannot have type " <> T.unpack bad)
     _ -> pure ()
-  items <- parseConstItem `M.sepBy1` comma
+  items <- parseConstItemWith classConstantIdentifier `M.sepBy1` comma
   _ <- semi
   pure (\sp -> ConstDecl sp attrs vis isFinal mType items)
 
@@ -1004,11 +1004,11 @@ containsNew = maybe False getAny . queryExpr (\case
 
 -- | Top-level constant declaration statement.
 -- Unlike class member constants, global constants forbid visibility modifiers,
--- 'final', and type annotations.
+-- 'final', type annotations, and reserved keywords as names.
 parseConstStmt :: Parser (Stmt Span)
 parseConstStmt = withSpan $ do
   attrs <- M.try (parseAttributes <* keyword_ "const")
-  items <- parseConstItem `M.sepBy1` comma
+  items <- parseConstItemWith identifier `M.sepBy1` comma
   _ <- semi
   pure (\sp -> StmtConst sp (ConstDecl sp attrs Nothing False Nothing items))
 
