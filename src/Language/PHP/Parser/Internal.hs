@@ -219,8 +219,9 @@ isIssetTarget expr = not (hasEmptyReadDim expr) && case expr of
   ExprVar {}                   -> True
   ExprPropertyFetch {}         -> True
   ExprNullsafePropertyFetch {} -> True
-  ExprStaticPropertyFetch {}   -> True
-  ExprArrayAccess _ _ (Just _) -> True
+  ExprStaticPropertyFetch {}        -> True
+  ExprDynamicStaticPropertyFetch {} -> True
+  ExprArrayAccess _ _ (Just _)      -> True
   _                            -> False
 
 hasEmptyReadDim :: Expr a -> Bool
