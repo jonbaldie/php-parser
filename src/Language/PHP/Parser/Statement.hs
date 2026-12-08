@@ -40,22 +40,32 @@ import Language.PHP.Parser.Type
   )
 import Language.PHP.Parser.Internal
   ( Grammar (..)
-  , parseExprWithGrammar
+  , Grouping (..)
+  , ParsedExpr (..)
+  , parseGroupedExprWithGrammar
+  , parseListTargetWith
   , parseAttributesWith
   , parseAttributeGroupWith
   , parseAttributeWith
   , parseArgWith
   , parseParamList
   , hasEmptyDestructure
-  , isAssignable
-  , isWritable
+  , isAssignableGrouped
+  , isListAssignable
+  , isWritableGrouped
+  , isThisVarName
+  , isThisVar
+  , assignsToThis
   , isPromotedParam
   , findPromotedPropertyCollision
   )
 
 -- | Expression parser with full statements, parameters, and class members in closures and anonymous classes.
 parseExpr :: Parser (Expr Span)
-parseExpr = parseExprWithGrammar Grammar
+parseExpr = peExpr <$> parseGroupedExpr
+
+parseGroupedExpr :: Parser ParsedExpr
+parseGroupedExpr = parseGroupedExprWithGrammar Grammar
   { gBody   = parseMixedBody
   , gMember = \ro -> parseClassMemberInContext (AnonClassContext ro)
   , gParam  = parseParamInContext NonConstructorParam
@@ -360,11 +370,13 @@ parseLabel = withSpan $ M.try $ do
 parseUnset :: Parser (Stmt Span)
 parseUnset = withSpan $ do
   keyword_ "unset"
-  targets <- parens (parseExpr `M.sepEndBy1` comma)
-  unless (all isWritable targets) $
+  targets <- parens (parseGroupedExpr `M.sepEndBy1` comma)
+  unless (all isWritableGrouped targets) $
     fail "Cannot unset a non-writable expression"
+  when (any (isThisVar . peExpr) targets) $
+    fail "Cannot unset $this"
   _ <- statementTerminator
-  pure (\sp -> StmtUnset sp targets)
+  pure (\sp -> StmtUnset sp (map peExpr targets))
 
 -- | Halt compilation and capture the remainder of the file as payload.
 parseHaltCompiler :: Parser (Stmt Span)
@@ -408,8 +420,15 @@ parseGlobal :: Parser (Stmt Span)
 parseGlobal = withSpan $ do
   keyword_ "global"
   vars <- parseExpr `M.sepBy1` comma
+  when (any isThisGlobal vars) $
+    fail "Cannot use $this as global variable"
   _ <- statementTerminator
   pure (\sp -> StmtGlobal sp vars)
+  where
+    isThisGlobal = \case
+      ExprVar _ (SimpleVar _ vn) -> isThisVarName vn
+      ExprVar _ (DynamicVar _ (ExprLit _ (LitString _ name _))) -> name == "this"
+      _ -> False
 
 -- | Static variable declaration in function: static $a = 1, $b;
 parseStaticStmt :: Parser (Stmt Span)
@@ -421,6 +440,8 @@ parseStaticStmt = withSpan $ M.try $ do
   where
     parseStaticItem = do
       var <- variableName
+      when (isThisVarName var) $
+        fail "Cannot use $this as static variable"
       mDef <- optional (symbol "=" *> parseExpr)
       pure (var, mDef)
 
@@ -572,26 +593,40 @@ parseForeach = withSpan $ do
   hasLeadingRef <- (True <$ symbol "&") <|> pure False
   (mKey, val, byRef) <- if hasLeadingRef
     then do
-      v <- parseExpr
+      v <- parseGroupedExpr
       pure (Nothing, v, True)
     else do
-      kOrV <- parseExpr
-      isArrow <- (True <$ symbol "=>") <|> pure False
-      if isArrow
-        then do
-          byRef <- (True <$ symbol "&") <|> pure False
-          v <- parseExpr
-          pure (Just kOrV, v, byRef)
-        else pure (Nothing, kOrV, False)
-  when (hasEmptyDestructure val || maybe False hasEmptyDestructure mKey) $
+      mListVal <- optional (M.try (parseListTargetWith parseGroupedExpr <* M.notFollowedBy (symbol "=>")))
+      case mListVal of
+        Just listVal -> pure (Nothing, ParsedExpr Bare listVal, False)
+        Nothing -> do
+          kOrV <- parseGroupedExpr
+          isArrow <- (True <$ symbol "=>") <|> pure False
+          if isArrow
+            then do
+              byRef <- (True <$ symbol "&") <|> pure False
+              v <- if byRef
+                then parseGroupedExpr
+                else (ParsedExpr Bare <$> parseListTargetWith parseGroupedExpr) <|> parseGroupedExpr
+              pure (Just kOrV, v, byRef)
+            else pure (Nothing, kOrV, False)
+  let mKeyExpr = peExpr <$> mKey
+      valExpr = peExpr val
+  when (hasEmptyDestructure valExpr || maybe False hasEmptyDestructure mKeyExpr) $
     fail "Cannot use empty list"
-  -- The key and a by-reference value bind to single variables; a by-value
-  -- value may also destructure.  None may be a nullsafe chain.
-  unless (maybe True isWritable mKey && (if byRef then isWritable val else isAssignable val)) $
+  -- The key and a by-reference value bind to single unparenthesized variables;
+  -- a by-value value may also destructure. None may be a nullsafe chain.
+  unless (maybe True isWritableGrouped mKey && validForeachValue byRef val) $
     fail "Cannot assign foreach target to a non-writable expression"
+  when (maybe False isThisVar mKeyExpr || assignsToThis valExpr) $
+    fail "Cannot re-assign $this"
   _ <- symbol ")"
-  Flow.withLoop (altBranch arr mKey val byRef <|> braceBranch arr mKey val byRef)
+  Flow.withLoop (altBranch arr mKeyExpr valExpr byRef <|> braceBranch arr mKeyExpr valExpr byRef)
   where
+    validForeachValue True v  = isWritableGrouped v
+    validForeachValue False v = case v of
+      ParsedExpr Bare e@(ExprList {}) -> isListAssignable e
+      _                               -> isAssignableGrouped v
     altBranch arr mKey val byRef = do
       _ <- colon
       body <- parseAltBody
@@ -661,6 +696,8 @@ parseTry = withSpan $ do
       _ <- symbol "("
       types <- qualifiedName `M.sepBy1` symbol "|"
       mVar <- optional variableName
+      when (maybe False isThisVarName mVar) $
+        fail "Cannot re-assign $this"
       _ <- symbol ")"
       catBody <- braces parseMixedBody
       pure (\sp -> CatchClause sp types mVar catBody)
@@ -1067,6 +1104,8 @@ parseParamInContext pCtx = withSpan $ do
     modifierError "Property with asymmetric visibility must have type"
   when promotedByModifier $ checkPromotedType typ
   var <- variableName
+  when (isThisVarName var) $
+    modifierError "Cannot use $this as parameter"
   mDef <- optional (symbol "=" *> Flow.deferParentCheck parseExpr)
   hasHooks <- (True <$ lookAhead (symbol "{")) <|> pure False
   hooks <- if hasHooks
@@ -1512,6 +1551,8 @@ parsePropertyHook = withSpan $ do
     parseHookParam = do
       typ <- optional parseType
       var <- variableName
+      when (isThisVarName var) $
+        fail "Cannot use $this as parameter"
       pure (var, typ)
 
     parseHookBody =

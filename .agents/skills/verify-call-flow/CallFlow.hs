@@ -19,7 +19,7 @@ validArguments = go False False
     go _ _ [] = True
     go unpack named (x : xs) = case x of
       Positional -> not unpack && not named && go unpack named xs
-      Unpacked -> go True named xs
+      Unpacked -> not named && go True named xs
       Named -> go unpack True xs
 
 argument :: Argument -> Text
@@ -75,6 +75,8 @@ diagnosticCases =
       "Redefinition of parameter $b"
   , diagnostic "named unpack records unpack history" "f(name: ...$xs, 1)"
       "Cannot use positional argument after argument unpacking"
+  , diagnostic "unpack after named argument" "f(name: $v, ...$rest)"
+      "Cannot use argument unpacking after named arguments"
   , expression "named unpack without positional suffix" True "f(name: ...$xs)"
   ]
 

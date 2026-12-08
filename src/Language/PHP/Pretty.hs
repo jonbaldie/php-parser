@@ -622,6 +622,7 @@ prettyCallArgs = \case
   FirstClassCallable -> "(...)"
 
 prettyCallBase :: HasLeadingTrivia a => Expr a -> CallArgs a -> Doc ann
+prettyCallBase e@(ExprExit _ _ Nothing) FirstClassCallable = prettyExpr e
 prettyCallBase e args
   | needsCallParens e args = parens (prettyExpr e)
   | otherwise              = prettyPostfixBase e
@@ -663,6 +664,15 @@ needsPostfixParens = \case
   ExprInclude {}       -> True
   ExprPrint {}         -> True
   ExprShellExec {}     -> True
+  ExprIsset {}         -> True
+  ExprEmpty {}         -> True
+  ExprEval {}          -> True
+  ExprExit {}          -> True
+  ExprCall _ (ExprExit _ _ Nothing) FirstClassCallable -> True
+  ExprLit _ (LitInt {})                 -> True
+  ExprLit _ (LitFloat {})               -> True
+  ExprLit _ (LitHeredoc {})             -> True
+  ExprLit _ (LitHeredocInterpolated {}) -> True
   _                    -> False
 
 prettyNewTarget :: HasLeadingTrivia a => ClassTarget a -> Doc ann
