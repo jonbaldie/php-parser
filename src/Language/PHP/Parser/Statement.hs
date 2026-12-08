@@ -1537,7 +1537,7 @@ parseTraitAdaptation = parsePrecedence <|> parseAlias
     parsePrecedence = withSpan $ M.try $ do
       trait <- qualifiedName
       _ <- doubleColon
-      method <- identifier
+      method <- semiReservedIdentifier
       keyword_ "insteadof"
       otherTraits <- qualifiedName `M.sepBy1` comma
       _ <- semi
@@ -1545,12 +1545,21 @@ parseTraitAdaptation = parsePrecedence <|> parseAlias
 
     parseAlias = withSpan $ do
       mTrait <- optional (M.try (qualifiedName <* doubleColon))
-      method <- identifier
+      method <- semiReservedIdentifier
       keyword_ "as"
-      vis <- optional parseVisibility
-      mNewName <- optional identifier
+      (vis, mNewName) <-
+        ((\v n -> (Just v, n)) <$> parseVisibility <*> optional semiReservedIdentifier)
+        <|> ((\n -> (Nothing, Just n)) <$> traitAliasIdentifier)
       _ <- semi
       pure (\sp -> TraitAlias sp mTrait method vis mNewName)
+
+    -- Without a leading visibility modifier, PHP parses member modifiers as
+    -- modifiers rather than method names, rejecting non-visibility modifiers.
+    traitAliasIdentifier = M.label "identifier" $ lexeme $ withSpan $ M.try $ do
+      tok <- rawIdentifier
+      if T.toLower tok `elem` ["abstract", "final", "private", "protected", "public", "readonly", "static"]
+        then M.empty
+        else pure (\sp -> Ident sp tok)
 
 -- | Enum Case.
 parseEnumCase :: Parser (EnumCase Span)
