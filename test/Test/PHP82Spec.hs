@@ -162,6 +162,151 @@ php82Tests = testGroup "PHP 8.2 Specifications"
           Left err -> assertFailure (show (formatParseError err))
           Right _ -> pure ()
 
+  , testGroup "Compound and nullable type validation (Issues #429, #430, #431, #432, #453, #454, #455)"
+      [ testCase "rejects true|false union (Issue #429)" $ do
+          forM_
+            [ "<?php function f(true|false $x) {}"
+            , "<?php function f(false|true $x) {}"
+            , "<?php function f(TRUE|FALSE $x) {}"
+            , "<?php function f(true|int|false $x) {}"
+            , "<?php function f((A&B)|true|false $x) {}"
+            , "<?php function f(): true|false {}"
+            , "<?php class C { public true|false $x; }"
+            ]
+            assertParsesFail
+          forM_
+            [ "<?php function f(?true $x) {}"
+            , "<?php function f(?false $x) {}"
+            , "<?php function f(true|null $x) {}"
+            , "<?php function f(false|null $x) {}"
+            , "<?php function f(true|int $x) {}"
+            , "<?php function f(false|string $x) {}"
+            , "<?php function f(bool $x) {}"
+            , "<?php function f(?bool $x) {}"
+            ]
+            assertParsesOk
+
+      , testCase "rejects non-nullable built-in types after ? (Issue #430)" $ do
+          forM_
+            [ "<?php function f(?null $x) {}"
+            , "<?php function f(?NULL $x) {}"
+            , "<?php function f(): ?void {}"
+            , "<?php function f(): ?never {}"
+            , "<?php function f(?mixed $x) {}"
+            , "<?php class C { const ?null X = null; }"
+            , "<?php $f = function (?null $x) {};"
+            ]
+            assertParsesFail
+          forM_
+            [ "<?php function f(?true $x) {}"
+            , "<?php function f(?false $x) {}"
+            , "<?php function f(?int $x) {}"
+            , "<?php function f(?A $x) {}"
+            , "<?php class C { public function f(): ?static {} }"
+            , "<?php function f(null $x) {}"
+            ]
+            assertParsesOk
+
+      , testCase "rejects standalone-only types in compound types (Issues #431, #432, #455)" $ do
+          forM_
+            [ "<?php function f(mixed&A $x) {}"
+            , "<?php function f(A&mixed $x) {}"
+            , "<?php function f(MIXED&A $x) {}"
+            , "<?php function f((mixed&A)|int $x) {}"
+            , "<?php function f(void|int $x) {}"
+            , "<?php function f(never|int $x) {}"
+            , "<?php function f((A&B)|never $x) {}"
+            , "<?php function f(): void|int {}"
+            , "<?php function f(): VOID|int {}"
+            , "<?php function f(): never|int {}"
+            , "<?php function f(): void&A {}"
+            , "<?php function f(): never&A {}"
+            , "<?php function f(mixed|int $x) {}"
+            , "<?php function f(int|mixed $x) {}"
+            , "<?php function f(MIXED|null $x) {}"
+            , "<?php function f((A&B)|mixed $x) {}"
+            , "<?php class C { const mixed|int X = 1; }"
+            ]
+            assertParsesFail
+          forM_
+            [ "<?php function f(mixed $x): mixed {}"
+            , "<?php function f(mixed &$x): void {}"
+            , "<?php function f(): never { throw new Exception(); }"
+            ]
+            assertParsesOk
+
+      , testCase "rejects non-class built-in types in intersections (Issue #454)" $ do
+          forM_
+            [ "<?php function f(int&A $x) {}"
+            , "<?php function f(A&string $x) {}"
+            , "<?php function f(INT&A $x) {}"
+            , "<?php function f(float&A $x) {}"
+            , "<?php function f(bool&A $x) {}"
+            , "<?php function f(true&A $x) {}"
+            , "<?php function f(false&A $x) {}"
+            , "<?php function f(null&A $x) {}"
+            , "<?php function f(array&A $x) {}"
+            , "<?php function f(callable&A $x) {}"
+            , "<?php function f(iterable&A $x) {}"
+            , "<?php function f(object&A $x) {}"
+            , "<?php class C { function f(): static&A {} }"
+            , "<?php function f((int&A)|C $x) {}"
+            , "<?php function f((object&A)|C $x) {}"
+            , "<?php $f = fn (int&A $x) => $x;"
+            ]
+            assertParsesFail
+          forM_
+            [ "<?php function f(A&B $x) {}"
+            , "<?php function f(\\A&Foo\\B $x) {}"
+            , "<?php function f(int &$x) {}"
+            , "<?php function f(int &...$xs) {}"
+            , "<?php class C { function f(self&A $x) {} }"
+            , "<?php class C extends P { function f(parent&A $x) {} }"
+            , "<?php class C { function f((self&A)|int $x) {} }"
+            ]
+            assertParsesOk
+
+      , testCase "rejects duplicate and redundant types in compound types (Issue #453)" $ do
+          forM_
+            [ "<?php function f(int|string|int $x) {}"
+            , "<?php function f(bool|true $x) {}"
+            , "<?php function f(A&B&A $x) {}"
+            , "<?php function f(int|INT $x) {}"
+            , "<?php function f(A|a $x) {}"
+            , "<?php function f(Foo\\Bar|foo\\bar $x) {}"
+            , "<?php function f(A&a $x) {}"
+            , "<?php function f(true|bool $x) {}"
+            , "<?php function f(bool|false $x) {}"
+            , "<?php function f(iterable|array $x) {}"
+            , "<?php namespace Foo; function f(iterable|\\Traversable $x) {}"
+            , "<?php namespace Foo; function f(iterable|(\\Traversable&A) $x) {}"
+            , "<?php function f(object|A $x) {}"
+            , "<?php function f(object|(A&B) $x) {}"
+            , "<?php class C { function f(): object|static {} }"
+            , "<?php function f((A&B)|(A&B) $x) {}"
+            , "<?php function f((A&B)|(B&A) $x) {}"
+            , "<?php function f((A&B)|A $x) {}"
+            , "<?php function f(A|(A&B) $x) {}"
+            , "<?php function f((A&B)|(A&B&C) $x) {}"
+            , "<?php function f((A&A)|C $x) {}"
+            ]
+            assertParsesFail
+          forM_
+            [ "<?php function f(int|string $x) {}"
+            , "<?php function f(int|float $x) {}"
+            , "<?php function f((A&B)|(A&C) $x) {}"
+            , "<?php function f(object|array|null $x) {}"
+            , "<?php function f(object|iterable|callable $x) {}"
+            , "<?php function f(callable|\\Closure $x) {}"
+            , "<?php namespace Foo; function f(A|\\A $x) {}"
+            , "<?php namespace Foo; function f(A&\\A $x) {}"
+            , "<?php namespace Foo; function f(iterable|Traversable $x) {}"
+            , "<?php namespace Foo; use Bar\\A; function f(namespace\\A|A $x) {}"
+            , "<?php class C { public function f(): self|static|null {} }"
+            ]
+            assertParsesOk
+      ]
+
   ]
 
 assertParsesOk :: Text -> Assertion
