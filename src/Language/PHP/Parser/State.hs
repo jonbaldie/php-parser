@@ -22,11 +22,18 @@ module Language.PHP.Parser.State
   , moveTrivia
   , addTrivia
   , triviaBySpan
+  , FlowScope (..)
+  , GotoSite (..)
+  , ScopeKind (..)
+  , ParentStatus (..)
+  , flowScope
+  , setFlowScope
   ) where
 
 import qualified Data.Map.Strict as Map
+import Data.Text (Text)
 
-import Language.PHP.AST (Trivia)
+import Language.PHP.AST (Ident, Trivia)
 import Language.PHP.Span (SourcePos, Span)
 
 data LexerState = LexerState
@@ -35,7 +42,27 @@ data LexerState = LexerState
   , statementSite :: !StatementSite
   , scriptHistory :: !ScriptHistory
   , closeTagUse :: !CloseTagUse
+  , flowScope :: !(Maybe FlowScope)
   } deriving (Eq, Show)
+
+data FlowScope = FlowScope
+  { scopeKind :: !ScopeKind
+  , scopeLoops :: ![Int]
+  , scopeLabels :: !(Map.Map Text [Int])
+  , scopeGotos :: ![GotoSite]
+  } deriving (Eq, Show)
+
+data ScopeKind = FileScope | ClassScope !ParentStatus | FunctionScope !ParentStatus
+  deriving (Eq, Show)
+
+data ParentStatus = ParentAbsent | ParentDeferred
+  deriving (Eq, Show)
+
+data GotoSite = GotoSite !(Ident Span) ![Int]
+  deriving (Eq, Show)
+
+setFlowScope :: Maybe FlowScope -> LexerState -> LexerState
+setFlowScope scope st = st { flowScope = scope }
 
 data TokenBoundary = NoTokenBoundary | TokenBoundary !SourcePos !SourcePos
   deriving (Eq, Show)
@@ -85,7 +112,7 @@ data StatementEntry = StatementEntry !StatementSite !ScriptProgress
 initialLexerState :: LexerState
 initialLexerState = LexerState NoTokenBoundary (TriviaState [] Map.empty)
   BetweenStatements (ScriptHistory ScriptUntouched InDeclarePrologue FirstNamespaceAllowed Nothing)
-  StandaloneCloseTag
+  StandaloneCloseTag Nothing
 
 beginStatement :: LexerState -> (StatementEntry, LexerState)
 beginStatement st =

@@ -455,6 +455,8 @@ prettyExpr expr = prettyLeadingTrivia (AST.annotation expr) $ case expr of
     prettyTarget target <> "::" <> prettyMemberName member <> prettyCallArgs args
   ExprStaticPropertyFetch _ target var ->
     prettyTarget target <> "::" <> prettyVarName var
+  ExprDynamicStaticPropertyFetch _ target nameExpr ->
+    prettyTarget target <> "::" <> prettyDynamicVarName nameExpr
   ExprClassConstFetch _ target constName ->
     prettyTarget target <> "::" <> prettyConstName constName
   ExprArray _ items ->
@@ -519,6 +521,10 @@ prettyClassNameReference e = case e of
       -- 'prettyTarget' parenthesizes any class expression but a variable,
       -- and @($a->b)::$c@ is not a class name reference.
       ExprStaticPropertyFetch _ target _ -> case target of
+        ClassTargetName {}         -> True
+        ClassTargetExpr ExprVar {} -> True
+        ClassTargetExpr _          -> False
+      ExprDynamicStaticPropertyFetch _ target _ -> case target of
         ClassTargetName {}         -> True
         ClassTargetExpr ExprVar {} -> True
         ClassTargetExpr _          -> False
@@ -622,6 +628,7 @@ prettyCallArgs = \case
   FirstClassCallable -> "(...)"
 
 prettyCallBase :: HasLeadingTrivia a => Expr a -> CallArgs a -> Doc ann
+prettyCallBase e@(ExprExit _ _ Nothing) FirstClassCallable = prettyExpr e
 prettyCallBase e args
   | needsCallParens e args = parens (prettyExpr e)
   | otherwise              = prettyPostfixBase e
@@ -632,6 +639,7 @@ needsCallParens (ExprExit {}) _                           = True
 needsCallParens (ExprPropertyFetch {}) _                  = True
 needsCallParens (ExprNullsafePropertyFetch {}) _          = True
 needsCallParens (ExprStaticPropertyFetch {}) _            = True
+needsCallParens (ExprDynamicStaticPropertyFetch {}) _     = True
 needsCallParens (ExprClassConstFetch {}) _                = True
 needsCallParens (ExprYield {}) _                          = True
 needsCallParens (ExprYieldFrom {}) _                      = True
@@ -663,6 +671,15 @@ needsPostfixParens = \case
   ExprInclude {}       -> True
   ExprPrint {}         -> True
   ExprShellExec {}     -> True
+  ExprIsset {}         -> True
+  ExprEmpty {}         -> True
+  ExprEval {}          -> True
+  ExprExit {}          -> True
+  ExprCall _ (ExprExit _ _ Nothing) FirstClassCallable -> True
+  ExprLit _ (LitInt {})                 -> True
+  ExprLit _ (LitFloat {})               -> True
+  ExprLit _ (LitHeredoc {})             -> True
+  ExprLit _ (LitHeredocInterpolated {}) -> True
   _                    -> False
 
 prettyNewTarget :: HasLeadingTrivia a => ClassTarget a -> Doc ann
@@ -678,6 +695,7 @@ prettyNewTarget = \case
       ExprNullsafePropertyFetch {}  -> True
       ExprArrayAccess {}           -> True
       ExprStaticPropertyFetch {}   -> True
+      ExprDynamicStaticPropertyFetch {} -> True
       _                            -> False
 
 prettyTarget :: HasLeadingTrivia a => ClassTarget a -> Doc ann
@@ -685,6 +703,7 @@ prettyTarget = \case
   ClassTargetName qn -> prettyQualifiedName qn
   ClassTargetExpr e -> case e of
     ExprVar {} -> prettyExpr e
+    ExprClassConstFetch {} -> prettyExpr e
     _          -> parens (prettyExpr e)
 
 prettyMemberName :: HasLeadingTrivia a => MemberName a -> Doc ann
@@ -807,27 +826,27 @@ escapeHeredocText tag position =
 -- | Escape the text of an interpolating string whose own quote, if any, is
 -- @quote@.
 escapeInterpolatingText :: Maybe Char -> Text -> Text
-escapeInterpolatingText quote = T.concat . go
+escapeInterpolatingText quote = T.concat . go False
   where
-    go input = case T.uncons input of
+    go afterBrace input = case T.uncons input of
       Nothing -> []
-      Just ('\\', rest) -> "\\\\" : go rest
-      Just (c, rest) | Just c == quote -> T.pack ['\\', c] : go rest
-      Just ('$', rest) -> (if startsInterpolation rest then "\\$" else "$") : go rest
-      Just (c, rest) -> T.singleton c : go rest
+      Just ('\\', rest) -> "\\\\" : go False rest
+      Just (c, rest) | Just c == quote -> T.pack ['\\', c] : go False rest
+      Just ('$', rest) -> (if afterBrace || T.null rest || startsInterpolation rest then "\\$" else "$") : go False rest
+      Just (c, rest) -> T.singleton c : go (c == '{') rest
     startsInterpolation rest = case T.uncons rest of
-      Just (c, _) | isIdentStart c -> True
-      Just ('{', afterBrace) -> case T.uncons afterBrace of
-        Just (c, _) -> isIdentStart c
-        Nothing -> False
-      _ -> False
-    isIdentStart c = isAlpha c || c == '_' || c >= '\x80'
+      Just (c, _) -> isAlpha c || c == '_' || c >= '\x80' || c == '{'
+      Nothing -> False
 
 prettyVar :: HasLeadingTrivia a => Var a -> Doc ann
 prettyVar variable = prettyLeadingTrivia (AST.annotation variable) $ case variable of
   SimpleVar _ vn -> prettyVarName vn
-  DynamicVar _ (ExprVar _ innerVar) -> "$" <> prettyVar innerVar
-  DynamicVar _ e -> "${" <> prettyExpr e <> "}"
+  DynamicVar _ e -> prettyDynamicVarName e
+
+prettyDynamicVarName :: HasLeadingTrivia a => Expr a -> Doc ann
+prettyDynamicVarName = \case
+  ExprVar _ innerVar -> "$" <> prettyVar innerVar
+  e                  -> "${" <> prettyExpr e <> "}"
 
 prettyCastType :: CastType -> Doc ann
 prettyCastType = \case

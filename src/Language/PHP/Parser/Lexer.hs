@@ -687,29 +687,53 @@ interpolatedParts parseInterpExpr context = mergeLiterals <$> many part
       <|> strayDollar
       <|> strayBrace
 
-    -- Complex syntax @{$expr}@: an arbitrary expression between braces, which
-    -- must start with @$@, as in PHP. Once @{@$ matches, the expression is
-    -- committed, so an unterminated one is a parse error, as in PHP.
     interpolatedExpr = do
       _ <- M.try (C.char '{' *> lookAhead (C.char '$'))
       e <- parseInterpExpr
+      if interpolationVariable e then pure () else fail "expected interpolation variable"
       _ <- C.char '}'
       pure e
 
-    -- Dollar-brace syntax @${ident}@: interpolates @$ident@, as in PHP
-    -- (deprecated in 8.2, still parsed through 8.5). Once @${@ is followed by
-    -- an identifier, the closing @}@ is required. Variable-variable @${$var}@
-    -- does not match here and falls through.
+    interpolationVariable e = case e of
+      ExprVar {} -> True
+      ExprArrayAccess _ base (Just _) -> interpolationChain base
+      ExprPropertyFetch _ base _ -> interpolationChain base
+      ExprNullsafePropertyFetch _ base _ -> interpolationChain base
+      ExprCall _ base _ -> interpolationChain base
+      ExprMethodCall _ base _ _ -> interpolationChain base
+      ExprNullsafeMethodCall _ base _ _ -> interpolationChain base
+      ExprStaticPropertyFetch {} -> True
+      ExprDynamicStaticPropertyFetch {} -> True
+      ExprStaticCall {} -> True
+      _ -> False
+    interpolationChain e = case e of
+      ExprClassConstFetch {} -> True
+      _ -> interpolationVariable e
+
     dollarBraceInterp = do
       start <- sourcePosHere
-      _ <- M.try (C.string "${" *> lookAhead identStartChar)
-      name <- rawIdentifier
+      _ <- M.try (C.string "${")
+      simple <- optional (M.try (lookAhead (rawIdentifier *> (void (C.char '}') <|> void (C.char '[')))))
+      e <- case simple of
+        Just _ -> do
+          (nameSp, name) <- spanned rawIdentifier
+          let var = ExprVar nameSp (SimpleVar nameSp (VarName nameSp name))
+          mIndex <- optional $ do
+            _ <- C.char '['
+            sc
+            key <- parseInterpExpr
+            (endSp, _) <- spanned (C.char ']')
+            sc
+            pure (ExprArrayAccess (combineSpans nameSp endSp) var (Just key))
+          pure (maybe var id mIndex)
+        Nothing -> do
+          sc
+          inner <- parseInterpExpr
+          end <- sourcePosHere
+          let sp = mkSpan start end
+          pure (ExprVar sp (DynamicVar sp inner))
       _ <- C.char '}'
-      end <- sourcePosHere
-      let sp = mkSpan start end
-      pure (ExprVar sp (SimpleVar sp (VarName sp name)))
-
-    identStartChar = M.satisfy (\c -> isAlpha c || c == '_' || c >= '\x80')
+      pure e
 
     -- Simple syntax: @$name@ followed by at most one @->prop@ or @[key]@
     -- dereference, matching PHP's greedy scan of the variable expression. A

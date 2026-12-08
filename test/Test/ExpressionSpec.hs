@@ -200,7 +200,7 @@ expressionTests = testGroup "Expression Specifications"
   , testCase "instanceof accepts class name references (Issue #393)" $ do
       let cases =
             [ ("$x instanceof A", "$x instanceof (A)")
-            , ("$x instanceof static", "$x instanceof (static)")
+            , ("$x instanceof static", "$x instanceof static")
             , ("$x instanceof \\A\\B", "$x instanceof (\\A\\B)")
             , ("$x instanceof $a", "$x instanceof ($a)")
             , ("$x instanceof $$a", "$x instanceof ($$a)")
@@ -2895,7 +2895,473 @@ expressionTests = testGroup "Expression Specifications"
             Left err -> assertFailure ("Pretty-printed round-trip failed: " ++ show (formatParseError err))
             Right reparsed -> assertEqual (T.unpack src)
               (stripAnnotations ast) (stripAnnotations reparsed)
+
+  , testGroup "Postfix, operand, and dereference constraints (Issues #446, #447, #449, #450, #451, #452, #467, #468, #473)"
+      [ testCase "rejects by-reference destructuring from non-referenceable values (Issue #446)" $ do
+          forM_
+            [ "<?php list(&$a, $b) = [1, 2];"
+            , "<?php [&$a, $b] = [1, 2];"
+            , "<?php [&$a] = array(1);"
+            , "<?php [[&$a]] = [[1]];"
+            , "<?php list($x, list(&$a)) = [1, [2]];"
+            , "<?php [&$a] = $o?->p;"
+            , "<?php [&$a] = 'abc';"
+            , "<?php [&$a] = 1;"
+            , "<?php [&$a] = $b = $arr;"
+            , "<?php [&$a] = 'abc'[0];"
+            , "<?php [&$a] = [1][0];"
+            , "<?php [&$a] = (new C())->p;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php list(&$a) = $arr;"
+            , "<?php [&$a, $b] = $arr;"
+            , "<?php [&$a] = ($arr);"
+            , "<?php [&$a] = $arr[0];"
+            , "<?php [&$a] = $o->p;"
+            , "<?php [&$a] = f();"
+            , "<?php [&$a] = f()->p;"
+            , "<?php foreach ([1] as [&$a]) {}"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects unpacking non-array scalar and null literals in array literals (Issue #447)" $ do
+          forM_
+            [ "<?php $a = [...'abc'];"
+            , "<?php $a = [...\"abc\"];"
+            , "<?php $a = [...null];"
+            , "<?php $a = [...1];"
+            , "<?php $a = [...1.5];"
+            , "<?php $a = [...true];"
+            , "<?php $a = [...false];"
+            , "<?php $a = [...-1];"
+            , "<?php $a = [...('abc')];"
+            , "<?php $a = [...<<<E\nhi\nE];"
+            , "<?php $a = [...<<<'E'\nhi\nE];"
+            , "<?php $a = array(...'abc');"
+            , "<?php const A = [...'abc'];"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $a = [...[1, 2]];"
+            , "<?php $a = [...array(1, 2)];"
+            , "<?php $a = [...$b];"
+            , "<?php $a = [...\"a$b\"];"
+            , "<?php $a = [...f()];"
+            , "<?php $a = [...FOO];"
+            , "<?php $a = [...(int)'1'];"
+            , "<?php f(...'abc');"
+            , "<?php f(...1);"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects unparenthesized arrow functions on the right of |> (Issue #449)" $ do
+          forM_
+            [ "<?php $x = 'hi' |> fn($n) => $n;"
+            , "<?php $x = 'hi' |> static fn($n) => $n;"
+            , "<?php $x = 'hi' |> #[A] fn($n) => $n;"
+            , "<?php $x = 'hi' |> $f |> fn($n) => $n;"
+            , "<?php $x = 'hi' |> fn($n) => $n + 1;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $x = 'hi' |> (fn($n) => $n);"
+            , "<?php $x = 'hi' |> (static fn($n) => $n);"
+            , "<?php $x = 'hi' |> strlen(...);"
+            , "<?php $x = 'hi' |> function($n) { return $n; };"
+            , "<?php $x = fn($n) => $n |> $f;"
+            , "<?php $x = 'hi' |> (fn($n) => $n)();"
+            , "<?php $x = 'hi' |> $a = fn($n) => $n;"
+            , "<?php $x = 'hi' |> !$f;"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects assignment and write targets on parenthesized expressions (Issue #450)" $ do
+          forM_
+            [ "<?php ($x) = 1;"
+            , "<?php ($a->b) = 1;"
+            , "<?php ($x) += 1;"
+            , "<?php ($x) ??= 1;"
+            , "<?php ($x) =& $y;"
+            , "<?php ([$a]) = $b;"
+            , "<?php (($a)) = 1;"
+            , "<?php unset(($a));"
+            , "<?php foreach ($x as ($v)) {}"
+            , "<?php foreach ($x as ($k) => $v) {}"
+            , "<?php foreach ($x as $k => &($v)) {}"
+            , "<?php $x = [&($a)];"
+            , "<?php $a = &($b);"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $x = 1;"
+            , "<?php ($a)->b = 1;"
+            , "<?php ($a)[0] = 1;"
+            , "<?php ($a)::$b = 1;"
+            , "<?php ($a->b)->c = 1;"
+            , "<?php (($a))->b = 1;"
+            , "<?php (f())->bar = 1;"
+            , "<?php [($a)] = $b;"
+            , "<?php list(($a)) = $b;"
+            , "<?php unset(($a)->b, ($a)[0]);"
+            , "<?php foreach ($x as ($a)->b) {}"
+            , "<?php $x = [&($a)->b];"
+            , "<?php $x = &($a)->b;"
+            , "<?php ($a = 1);"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects list() used outside destructuring assignments and foreach values (Issue #451)" $ do
+          forM_
+            [ "<?php $x = list($a, $b);"
+            , "<?php list($a, $b);"
+            , "<?php $y = match (list($a, $b)) { default => 1 };"
+            , "<?php $x = [list($a)];"
+            , "<?php return list($a);"
+            , "<?php (list($a)) = [1];"
+            , "<?php list($a) += [1];"
+            , "<?php list($a) =& $b;"
+            , "<?php isset(list($a));"
+            , "<?php empty(list($a));"
+            , "<?php unset(list($a));"
+            , "<?php foreach ($arr as &list($a, $b)) {}"
+            , "<?php foreach ($arr as list($a, $b) => $v) {}"
+            , "<?php [list($a)] = [[1]];"
+            , "<?php list([$a]) = [[1]];"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php list($a, $b) = [1, 2];"
+            , "<?php $y = list($a, $b) = [1, 2];"
+            , "<?php list($a, list($b, $c)) = [1, [2, 3]];"
+            , "<?php $a && list($b) = $c;"
+            , "<?php 1 + list($a) = $b;"
+            , "<?php foreach ($arr as list($a, $b)) {}"
+            , "<?php foreach ($arr as $k => list($a, $b)) {}"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects argument unpacking after named arguments (Issue #452)" $ do
+          forM_
+            [ "<?php f(name: $v, ...$rest);"
+            , "<?php f(...$a, name: $b, ...$c);"
+            , "<?php f(name: $b, ...$c, name2: $d);"
+            , "<?php new Foo(name: $v, ...$rest);"
+            , "<?php $o->m(name: $v, ...$rest);"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php f(...$rest, name: $v);"
+            , "<?php f(...$rest);"
+            , "<?php f(1, ...$a, name: $v);"
+            , "<?php f(...$a, ...$b);"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects increment and decrement on parenthesized operands (Issue #467)" $ do
+          forM_
+            [ "<?php ++($a);"
+            , "<?php ($a)--;"
+            , "<?php --($a);"
+            , "<?php ($a)++;"
+            , "<?php ++($a->b);"
+            , "<?php ($a->b)++;"
+            , "<?php ++($a[0]);"
+            , "<?php ($a[0])--;"
+            , "<?php ++(C::$x);"
+            , "<?php (C::$x)++;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php ++$a;"
+            , "<?php $a--;"
+            , "<?php ++($a)->b;"
+            , "<?php ($a)->b++;"
+            , "<?php ++($a)[0];"
+            , "<?php ($a)[0]--;"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects isset() on calls, non-variable expressions, and empty dimensions (Issue #468)" $ do
+          forM_
+            [ "<?php $x = isset(f());"
+            , "<?php $x = isset($a, f());"
+            , "<?php $x = isset($a->m());"
+            , "<?php $x = isset($a?->m());"
+            , "<?php $x = isset(C::m());"
+            , "<?php $x = isset(1);"
+            , "<?php $x = isset(C::X);"
+            , "<?php $x = isset(FOO);"
+            , "<?php $x = isset($a + $b);"
+            , "<?php $x = isset($a[]);"
+            , "<?php $x = isset($a[][0]);"
+            , "<?php $x = isset($a[]->b);"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $x = isset($a);"
+            , "<?php $x = isset(($a));"
+            , "<?php $x = isset($a->b);"
+            , "<?php $x = isset($a[0]);"
+            , "<?php $x = isset(C::$x);"
+            , "<?php $x = isset($a?->b, $a?->b->c, $a?->b[0]);"
+            , "<?php $x = isset(f()->b, f()[0]);"
+            , "<?php $x = isset(($a)->b, ($a)[0]);"
+            , "<?php $x = isset('abc'[0], [1][0], C::X[0]);"
+            , "<?php $x = isset((new C)->x, new C()->x);"
+            , "<?php $x = empty(f());"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects postfix operations on numeric literals and non-dereferenceable primaries (Issue #473)" $ do
+          forM_
+            [ "<?php 1();"
+            , "<?php 1.5();"
+            , "<?php $x = 1->x;"
+            , "<?php $x = 1?->x;"
+            , "<?php $x = 1[0];"
+            , "<?php $x = 1::X;"
+            , "<?php $x = 1.5->x;"
+            , "<?php $x = 1.5[0];"
+            , "<?php $x = <<<E\nabc\nE\n[0];"
+            , "<?php $x = function() {}();"
+            , "<?php $x = isset($a)();"
+            , "<?php $x = empty($a)->x;"
+            , "<?php $x = eval('1')[0];"
+            , "<?php $x = exit(0)->x;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $f();"
+            , "<?php $o->m();"
+            , "<?php 'abc'[0];"
+            , "<?php 'strlen'('a');"
+            , "<?php [1, 2][0];"
+            , "<?php (1)();"
+            , "<?php (1.5)();"
+            , "<?php $x = (1)->x;"
+            , "<?php $x = (1)[0];"
+            , "<?php $x = (function() {})();"
+            , "<?php $x = (<<<E\nabc\nE\n)[0];"
+            , "<?php $x = (exit(...))(0);"
+            ] assertRoundTripsProgram
+      ]
+
+  , testGroup "Dynamic static property fetch and static call (Issue #442)"
+      [ testCase "accepts and round-trips dynamic static fetches and calls" $ do
+          forM_
+            [ "<?php $x = Foo::${'bar'};"
+            , "<?php $x = Foo::${$k};"
+            , "<?php $x = Foo::${'bar'}();"
+            , "<?php $x = (new Foo())::${'K'};"
+            , "<?php $x = $cls::${'K'};"
+            , "<?php $x = Foo::$$k;"
+            , "<?php $x = Foo::$$$k;"
+            , "<?php $x = Foo::$${'bar'};"
+            , "<?php $x = Foo::${$k}();"
+            , "<?php $x = Foo::$$k();"
+            , "<?php $x = Foo::${'bar'}(...);"
+            , "<?php $x = Foo::${'a' . 'b'};"
+            , "<?php Foo::${'bar'} = 1;"
+            , "<?php Foo::$$k = 1;"
+            , "<?php unset(Foo::${'bar'});"
+            , "<?php $x = isset(Foo::${$k});"
+            , "<?php $x = isset(Foo::$$k);"
+            , "<?php Foo::${'bar'}++;"
+            , "<?php $x =& Foo::${'bar'};"
+            , "<?php $x = new Foo::${'bar'}();"
+            , "<?php $x = new Foo::$$k();"
+            , "<?php $x = $a instanceof Foo::${'bar'};"
+            , "<?php $x = $a instanceof Foo::$$k;"
+            , "<?php $x = (Foo::${'bar'})();"
+            , "<?php $x = Foo::${'bar'}[0];"
+            , "<?php $x = static::${'bar'};"
+            , "<?php $x = Foo::$ {'bar'};"
+            , "<?php $x = Foo::$bar;"
+            , "<?php $x = Foo::$bar();"
+            , "<?php $x = Foo::{$k};"
+            , "<?php $x = $o->${'m'}();"
+            ] $ \src -> case parseProgram "issue442.php" src of
+              Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+              Right ast -> case parseProgram "issue442.php" (prettyPrint ast) of
+                Left err -> assertFailure (T.unpack src ++ " reparse failed: " ++ show (formatParseError err))
+                Right reparsed -> assertEqual (T.unpack src ++ " round-trip")
+                  (stripAnnotations ast) (stripAnnotations reparsed)
+
+      , testCase "parenthesized call on dynamic static property stays distinct from static call" $ do
+          callOnProp <- case parseExpression "issue442.php" "(Foo::${'bar'})()" of
+            Left err -> assertFailure (show (formatParseError err)) >> fail "unreachable"
+            Right e -> pure e
+          staticCall <- case parseExpression "issue442.php" "Foo::${'bar'}()" of
+            Left err -> assertFailure (show (formatParseError err)) >> fail "unreachable"
+            Right e -> pure e
+          assertBool "call on property differs from static call"
+            (stripAnnotations callOnProp /= stripAnnotations staticCall)
+          assertEqual "parenthesized call keeps parens" "(Foo::${'bar'})()" (prettyPrintExpr callOnProp)
+          assertEqual "static call prints without parens" "Foo::${'bar'}()" (prettyPrintExpr staticCall)
+          assertRoundTripExpr callOnProp
+          assertRoundTripExpr staticCall
+
+      , testCase "folds and transforms visit dynamic static property names" $ do
+          case parseExpression "issue442.php" "$cls::${$k}" of
+            Left err -> assertFailure (show (formatParseError err))
+            Right expr -> do
+              assertEqual "collects target and name variables" ["cls", "k"] (allVariables expr)
+              let renamed = transformExpr (\case
+                    ExprVar a (SimpleVar sv (VarName vn "k")) ->
+                      ExprVar a (SimpleVar sv (VarName vn "renamed"))
+                    e -> e) expr
+              assertEqual "rewrites name variable" ["cls", "renamed"] (allVariables renamed)
+              assertRoundTripExpr renamed
+
+      , testCase "rejects invalid dynamic static property targets" $ do
+          forM_
+            [ "<?php $o?->c::${'bar'} = 1;"
+            , "<?php $x = Foo::${};"
+            , "<?php $x = Foo::$1;"
+            ] assertRejectsProgram
+      ]
+
+  , testGroup "Dollar-brace string interpolation expressions (Issue #443)"
+      [ testCase "accepts and round-trips dollar-brace expressions in strings, heredocs, and backticks" $ do
+          forM_
+            [ "<?php $x = \"a ${a + 1} b\";"
+            , "<?php $x = \"a ${a->b} c\";"
+            , "<?php $x = \"a ${a[0]} b\";"
+            , "<?php $x = \"a ${f()} b\";"
+            , "<?php $x = <<<EOT\n${a + 1}\nEOT;\n"
+            , "<?php $x = \"a ${a['k']} b\";"
+            , "<?php $x = \"a ${a[k]} b\";"
+            , "<?php $x = \"a ${a[1 + 2]} b\";"
+            , "<?php $x = \"a ${a[0] } b\";"
+            , "<?php $x = \"a ${a [0]} b\";"
+            , "<?php $x = \"a ${a [0][1]} b\";"
+            , "<?php $x = \"a ${a [0] + 1} b\";"
+            , "<?php $x = \"a ${ a} b\";"
+            , "<?php $x = \"a ${a } b\";"
+            , "<?php $x = \"a ${$a} b\";"
+            , "<?php $x = \"a ${$a + 1} b\";"
+            , "<?php $x = \"a ${'foo'} b\";"
+            , "<?php $x = \"a ${echo} b\";"
+            , "<?php $x = \"a ${list[0]} b\";"
+            , "<?php $x = \"a ${a +\n1} b\";"
+            , "<?php $x = <<<EOT\n${a[0]} and ${a + 1} and ${a [0]}\nEOT;\n"
+            , "<?php $x = <<<EOT\n    ${a +\n1}\n    EOT;\n"
+            , "<?php $x = `a ${a + 1} ${a[0]} b`;"
+            , "<?php $x = \"a ${a} b\";"
+            , "<?php $x = \"a $$name b\";"
+            , "<?php $x = \"a \\${1} $b\";"
+            , "<?php $x = \"a {\\$1} $b\";"
+            ] $ \src -> case parseProgram "issue443.php" src of
+              Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+              Right ast -> case parseProgram "issue443.php" (prettyPrint ast) of
+                Left err -> assertFailure (T.unpack src ++ " reparse failed (" ++ T.unpack (prettyPrint ast) ++ "): " ++ show (formatParseError err))
+                Right reparsed -> assertEqual (T.unpack src ++ " round-trip")
+                  (stripAnnotations ast) (stripAnnotations reparsed)
+
+      , testCase "disambiguates simple indexed interpolation from general dynamic variable expressions" $ do
+          let parseExprOrFail src = case parseExpression "issue443.php" src of
+                Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err)) >> fail "unreachable"
+                Right e -> pure e
+
+          simpleVar <- parseExprOrFail "\"${a}\""
+          curlyVar <- parseExprOrFail "\"{$a}\""
+          assertEqual "${a} matches {$a}" (stripAnnotations curlyVar) (stripAnnotations simpleVar)
+
+          spacedIdent <- parseExprOrFail "\"${a }\""
+          curlyDynIdent <- parseExprOrFail "\"{${a}}\""
+          assertEqual "${a } parses as dynamic variable {${a}}" (stripAnnotations curlyDynIdent) (stripAnnotations spacedIdent)
+          assertBool "${a } differs from {$a}" (stripAnnotations spacedIdent /= stripAnnotations curlyVar)
+
+          indexedVar <- parseExprOrFail "\"${a[0]}\""
+          curlyIndexed <- parseExprOrFail "\"{$a[0]}\""
+          assertEqual "${a[0]} matches {$a[0]}" (stripAnnotations curlyIndexed) (stripAnnotations indexedVar)
+
+          indexedConstKey <- parseExprOrFail "\"${a[k]}\""
+          curlyConstKey <- parseExprOrFail "\"{$a[k]}\""
+          assertEqual "${a[k]} uses constant key expression like {$a[k]}" (stripAnnotations curlyConstKey) (stripAnnotations indexedConstKey)
+
+          spacedIndexed <- parseExprOrFail "\"${a [0]}\""
+          curlyDynIndexed <- parseExprOrFail "\"{${a[0]}}\""
+          assertEqual "${a [0]} parses as dynamic variable {${a[0]}}" (stripAnnotations curlyDynIndexed) (stripAnnotations spacedIndexed)
+          assertBool "${a [0]} differs from {$a[0]}" (stripAnnotations spacedIndexed /= stripAnnotations curlyIndexed)
+
+          dollarBraceVarVar <- parseExprOrFail "\"${$a}\""
+          curlyVarVar <- parseExprOrFail "\"{$$a}\""
+          literalDollarVar <- parseExprOrFail "\"$$a\""
+          assertEqual "${$a} matches {$$a}" (stripAnnotations curlyVarVar) (stripAnnotations dollarBraceVarVar)
+          assertBool "${$a} differs from literal-dollar $$a" (stripAnnotations dollarBraceVarVar /= stripAnnotations literalDollarVar)
+
+          addExpr <- parseExprOrFail "\"${a + 1}\""
+          curlyAddDyn <- parseExprOrFail "\"{${a + 1}}\""
+          assertEqual "${a + 1} matches {${a + 1}}" (stripAnnotations curlyAddDyn) (stripAnnotations addExpr)
+
+          assertEqual "allVariables on ${a[$k]}" ["a", "k"] . allVariables =<< parseExprOrFail "\"${a[$k]}\""
+          assertEqual "allVariables on ${a + $b}" ["b"] . allVariables =<< parseExprOrFail "\"${a + $b}\""
+
+      , testCase "rejects invalid dollar-brace interpolations" $ do
+          forM_
+            [ "<?php $x = \"${a[0][1]}\";"
+            , "<?php $x = \"${a[0] + 1}\";"
+            , "<?php $x = \"${a[0]->b}\";"
+            , "<?php $x = \"${a[]}\";"
+            , "<?php $x = \"${}\";"
+            , "<?php $x = \"${ }\";"
+            , "<?php $x = \"${echo }\";"
+            , "<?php $x = \"${\";"
+            ] assertRejectsProgram
+      ]
+
+  , testGroup "Curly string interpolation variable restriction (Issue #444)"
+      [ testCase "rejects non-variable expressions in curly interpolation" $ do
+          forM_
+            [ "<?php $x = \"a {$a + 1} b\";"
+            , "<?php $x = \"a {$a . $b} c\";"
+            , "<?php $x = <<<EOT\n{$a + 1}\nEOT;\n"
+            , "<?php $x = \"a {$a ? 'b' : 'c'} d\";"
+            , "<?php $x = `a {$a + 1} b`;"
+            , "<?php $x = \"{$a ?? $b}\";"
+            , "<?php $x = \"{$a = 1}\";"
+            , "<?php $x = \"{$a++}\";"
+            , "<?php $x = \"{$a++->b}\";"
+            , "<?php $x = \"{$a instanceof Foo}\";"
+            , "<?php $x = \"{$a |> $f}\";"
+            , "<?php $x = \"{$cls::C}\";"
+            , "<?php $x = \"{$cls::{$c}}\";"
+            , "<?php $x = \"{$cls::class}\";"
+            , "<?php $x = \"{$a::C::D}\";"
+            , "<?php $x = \"{$a[]}\";"
+            , "<?php $x = \"{$a[][0]}\";"
+            , "<?php $x = \"{$a->b[]}\";"
+            , "<?php $x = \"{${'a'} + 1}\";"
+            , "<?php $x = \"{$a?->m(...)}\";"
+            , "<?php $x = \"{$}\";"
+            , "<?php $x = \"{$1}\";"
+            ] assertRejectsProgram
+
+      , testCase "accepts and round-trips valid curly variable expressions" $ do
+          forM_
+            [ "<?php $x = \"a {$a->b} c\";"
+            , "<?php $x = \"a {$a[0]} b\";"
+            , "<?php $x = \"a {$a[1 + 2]} b\";"
+            , "<?php $x = \"a {$a->m(1 + 2)->p[0]} b\";"
+            , "<?php $x = \"a {$a?->m(1 + 2)} b\";"
+            , "<?php $x = \"a {$a->{$b + 1}} b\";"
+            , "<?php $x = \"a {$a()()} b\";"
+            , "<?php $x = \"a {$a(...)} b\";"
+            , "<?php $x = \"a {$$a} b\";"
+            , "<?php $x = \"a {${a + 1}} b\";"
+            , "<?php $x = \"a {${'a'}->b} b\";"
+            , "<?php $x = \"a {$cls::$p} b\";"
+            , "<?php $x = \"a {$cls::${'p'}} b\";"
+            , "<?php $x = \"a {$cls::m()} b\";"
+            , "<?php $x = \"a {$cls::{$m}()} b\";"
+            , "<?php $x = \"a {$cls::C[0]} b\";"
+            , "<?php $x = \"a {$cls::C->p} b\";"
+            , "<?php $x = \"a {$cls::{$c}[0]} b\";"
+            , "<?php $x = \"a {$cls::C::$p} b\";"
+            , "<?php $x = <<<EOT\n{$a->m(\n1 + 2)}\nEOT;\n"
+            , "<?php $x = `a {$a->b} c`;"
+            ] $ \src -> case parseProgram "issue444.php" src of
+              Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+              Right ast -> case parseProgram "issue444.php" (prettyPrint ast) of
+                Left err -> assertFailure (T.unpack src ++ " reparse failed: " ++ show (formatParseError err))
+                Right reparsed -> assertEqual (T.unpack src ++ " round-trip")
+                  (stripAnnotations ast) (stripAnnotations reparsed)
+      ]
   ]
+
+assertRoundTripsProgram :: Text -> Assertion
+assertRoundTripsProgram src =
+  case parseProgram "test.php" src of
+    Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+    Right ast -> case parseProgram "test.php" (prettyPrint ast) of
+      Left err -> assertFailure (T.unpack src ++ ": pretty-printed round-trip failed: " ++ show (formatParseError err))
+      Right reparsed -> assertEqual (T.unpack src ++ ": round trip AST")
+        (stripAnnotations ast) (stripAnnotations reparsed)
 
 refAB :: Expr ()
 refAB = ExprAssignRef ()

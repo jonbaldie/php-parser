@@ -34,7 +34,7 @@ parseProgram filePath input =
 -- | Parse an isolated statement from strict Text (skipping required opening <?php tags).
 parseStatement :: FilePath -> Text -> Either ParseError (Stmt (Annotated Span))
 parseStatement filePath input =
-  case runPHPParser (sc *> P.parseStmt) filePath input of
+  case runPHPParser (sc *> P.parseStmtWithConst) filePath input of
     Left err -> Left (fromMegaparsecError err)
     Right (stmt, trivBySpan) -> Right (annotateWithTrivia trivBySpan stmt)
 

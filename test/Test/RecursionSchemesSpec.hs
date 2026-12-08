@@ -115,29 +115,29 @@ recursionSchemesTests = testGroup "Recursion Schemes & Traversal Specifications"
           assertEqual "Counts the statusless exit alone" 1 (length (allExprs expr))
 
   , testCase "allExprs, allVariables, and transformExpr traverse ExprList (Issue #125)" $ do
-      case parseExpression "test.php" "list($a, list($b, $c), \"key\" => $d)" of
+      case parseExpression "test.php" "list($a, list($b, $c), \"key\" => $d) = $src" of
         Left err -> assertFailure (show (formatParseError err))
         Right expr -> do
-          assertEqual "Variables inside nested list" ["a", "b", "c", "d"] (allVariables expr)
-          assertEqual "Counts list and its subexpressions" 7 (length (allExprs expr))
+          assertEqual "Variables inside nested list" ["a", "b", "c", "d", "src"] (allVariables expr)
+          assertEqual "Counts assign, list, rhs, and subexpressions" 9 (length (allExprs expr))
           let transformed = transformExpr (\case
                 ExprVar a (SimpleVar sv (VarName vn "b")) ->
                   ExprVar a (SimpleVar sv (VarName vn "renamed"))
                 e -> e) expr
-          assertEqual "Renames variable inside nested list" ["a", "renamed", "c", "d"] (allVariables transformed)
+          assertEqual "Renames variable inside nested list" ["a", "renamed", "c", "d", "src"] (allVariables transformed)
 
-      case parseExpression "test.php" "list($a, , $b)" of
+      case parseExpression "test.php" "list($a, , $b) = $src" of
         Left err -> assertFailure (show (formatParseError err))
         Right expr -> do
-          assertEqual "Omitted slots don't introduce variables" ["a", "b"] (allVariables expr)
-          assertEqual "Counts list and non-empty items" 3 (length (allExprs expr))
+          assertEqual "Omitted slots don't introduce variables" ["a", "b", "src"] (allVariables expr)
+          assertEqual "Counts assign, list, rhs, and non-empty items" 5 (length (allExprs expr))
           let transformed = transformExpr (\case
                 ExprVar a (SimpleVar sv (VarName vn "a")) ->
                   ExprVar a (SimpleVar sv (VarName vn "newA"))
                 e -> e) expr
-          assertEqual "Renames variables in list with omitted slots" ["newA", "b"] (allVariables transformed)
+          assertEqual "Renames variables in list with omitted slots" ["newA", "b", "src"] (allVariables transformed)
           assertEqual "Pretty prints list with omitted slot"
-            "list($newA, , $b)"
+            "list($newA, , $b) = $src"
             (prettyPrintExpr transformed)
 
   , testCase "foldStmtExprs counts every expression in a block" $ do

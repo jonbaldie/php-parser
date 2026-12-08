@@ -121,7 +121,7 @@ php82Tests = testGroup "PHP 8.2 Specifications"
                      , "<?php $c = new readonly class { public $x; };"
                      ]
           accepted = [ "<?php readonly class C { public int $x; }"
-                     , "<?php readonly class C { protected string $y = 'foo'; }"
+                     , "<?php readonly class C { protected string $y; }"
                      , "<?php readonly class C { private ?float $z; }"
                      , "<?php readonly class C { public int $x, $y; }"
                      , "<?php readonly class C { public readonly int $x; }"
@@ -310,6 +310,25 @@ php82Tests = testGroup "PHP 8.2 Specifications"
             ]
             assertParsesOk
       ]
+
+  , testCase "Reject default values on readonly properties (Issue #428)" $ do
+      mapM_ assertParsesFail
+        [ "<?php class C { public readonly int $x = 1; }"
+        , "<?php readonly class C { public int $x = 1; }"
+        , "<?php readonly class C { public readonly int $x = 1; }"
+        , "<?php $c = new readonly class { public int $x = 1; };"
+        , "<?php trait T { public readonly int $x = 1; }"
+        , "<?php class C { public readonly ?int $x = null; }"
+        , "<?php class C { public readonly int $x, $y = 1; }"
+        ]
+      mapM_ assertParsesOk
+        [ "<?php class C { public readonly int $x; }"
+        , "<?php readonly class C { public int $x; }"
+        , "<?php class C { public int $x = 1; }"
+        , "<?php class C { public function __construct(public readonly int $x = 1) {} }"
+        , "<?php readonly class C { public function __construct(public int $x = 1) {} }"
+        , "<?php $c = new readonly class { public function __construct(public int $x = 1) {} };"
+        ]
 
   ]
 
