@@ -2233,6 +2233,57 @@ statementTests = testGroup "Statement & Declaration Specifications"
               , "<?php $f = static fn () => 1;"
               ]
         ]
+
+    , testGroup "$this target and parameter restrictions (Issue #460)"
+        [ testCase "rejects $this in parameters, lexical uses, assignments, foreach, unset, catch, static, and global" $
+            mapM_ assertParsesFail
+              [ "<?php function f($this) {}"
+              , "<?php function f(&$this) {}"
+              , "<?php function f(...$this) {}"
+              , "<?php fn($this) => 1;"
+              , "<?php $f = function($this) {};"
+              , "<?php class C { public function m($this) {} }"
+              , "<?php class C { public function __construct(public int $this) {} }"
+              , "<?php class C { public $x { set($this) {} } }"
+              , "<?php $f = function() use ($this) {};"
+              , "<?php $f = function() use (&$this) {};"
+              , "<?php $this = 1;"
+              , "<?php class C { public function m() { $this = 1; } }"
+              , "<?php $this ??= 1;"
+              , "<?php $this =& $x;"
+              , "<?php [$this] = [1];"
+              , "<?php list($this) = [1];"
+              , "<?php [[$this]] = [[1]];"
+              , "<?php foreach ([1] as $this) {}"
+              , "<?php foreach ([1] as $this => $v) {}"
+              , "<?php foreach ([1] as $k => &$this) {}"
+              , "<?php foreach ([1] as [$this]) {}"
+              , "<?php foreach ([1] as list($this)) {}"
+              , "<?php unset($this);"
+              , "<?php try {} catch (E $this) {}"
+              , "<?php static $this = 1;"
+              , "<?php global $this;"
+              , "<?php global ${'this'};"
+              ]
+
+        , testCase "accepts legal $this reads, member writes, compound ops, and case-distinct $THIS" $
+            mapM_ assertParsesOk
+              [ "<?php $this->x = 1;"
+              , "<?php $this[0] = 1;"
+              , "<?php $this += 1;"
+              , "<?php $this++;"
+              , "<?php ++$this;"
+              , "<?php $a = &$this;"
+              , "<?php $a = [&$this];"
+              , "<?php isset($this);"
+              , "<?php unset($this->a, $this[0]);"
+              , "<?php foreach ($this as $v) {}"
+              , "<?php foreach ([1] as $this->a) {}"
+              , "<?php class C { public $this; }"
+              , "<?php function f($THIS) { $THIS = 1; }"
+              , "<?php global $$this;"
+              ]
+        ]
   ]
 
 

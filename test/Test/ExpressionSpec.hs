@@ -2895,7 +2895,250 @@ expressionTests = testGroup "Expression Specifications"
             Left err -> assertFailure ("Pretty-printed round-trip failed: " ++ show (formatParseError err))
             Right reparsed -> assertEqual (T.unpack src)
               (stripAnnotations ast) (stripAnnotations reparsed)
+
+  , testGroup "Postfix, operand, and dereference constraints (Issues #446, #447, #449, #450, #451, #452, #467, #468, #473)"
+      [ testCase "rejects by-reference destructuring from non-referenceable values (Issue #446)" $ do
+          forM_
+            [ "<?php list(&$a, $b) = [1, 2];"
+            , "<?php [&$a, $b] = [1, 2];"
+            , "<?php [&$a] = array(1);"
+            , "<?php [[&$a]] = [[1]];"
+            , "<?php list($x, list(&$a)) = [1, [2]];"
+            , "<?php [&$a] = $o?->p;"
+            , "<?php [&$a] = 'abc';"
+            , "<?php [&$a] = 1;"
+            , "<?php [&$a] = $b = $arr;"
+            , "<?php [&$a] = 'abc'[0];"
+            , "<?php [&$a] = [1][0];"
+            , "<?php [&$a] = (new C())->p;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php list(&$a) = $arr;"
+            , "<?php [&$a, $b] = $arr;"
+            , "<?php [&$a] = ($arr);"
+            , "<?php [&$a] = $arr[0];"
+            , "<?php [&$a] = $o->p;"
+            , "<?php [&$a] = f();"
+            , "<?php [&$a] = f()->p;"
+            , "<?php foreach ([1] as [&$a]) {}"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects unpacking non-array scalar and null literals in array literals (Issue #447)" $ do
+          forM_
+            [ "<?php $a = [...'abc'];"
+            , "<?php $a = [...\"abc\"];"
+            , "<?php $a = [...null];"
+            , "<?php $a = [...1];"
+            , "<?php $a = [...1.5];"
+            , "<?php $a = [...true];"
+            , "<?php $a = [...false];"
+            , "<?php $a = [...-1];"
+            , "<?php $a = [...('abc')];"
+            , "<?php $a = [...<<<E\nhi\nE];"
+            , "<?php $a = [...<<<'E'\nhi\nE];"
+            , "<?php $a = array(...'abc');"
+            , "<?php const A = [...'abc'];"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $a = [...[1, 2]];"
+            , "<?php $a = [...array(1, 2)];"
+            , "<?php $a = [...$b];"
+            , "<?php $a = [...\"a$b\"];"
+            , "<?php $a = [...f()];"
+            , "<?php $a = [...FOO];"
+            , "<?php $a = [...(int)'1'];"
+            , "<?php f(...'abc');"
+            , "<?php f(...1);"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects unparenthesized arrow functions on the right of |> (Issue #449)" $ do
+          forM_
+            [ "<?php $x = 'hi' |> fn($n) => $n;"
+            , "<?php $x = 'hi' |> static fn($n) => $n;"
+            , "<?php $x = 'hi' |> #[A] fn($n) => $n;"
+            , "<?php $x = 'hi' |> $f |> fn($n) => $n;"
+            , "<?php $x = 'hi' |> fn($n) => $n + 1;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $x = 'hi' |> (fn($n) => $n);"
+            , "<?php $x = 'hi' |> (static fn($n) => $n);"
+            , "<?php $x = 'hi' |> strlen(...);"
+            , "<?php $x = 'hi' |> function($n) { return $n; };"
+            , "<?php $x = fn($n) => $n |> $f;"
+            , "<?php $x = 'hi' |> (fn($n) => $n)();"
+            , "<?php $x = 'hi' |> $a = fn($n) => $n;"
+            , "<?php $x = 'hi' |> !$f;"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects assignment and write targets on parenthesized expressions (Issue #450)" $ do
+          forM_
+            [ "<?php ($x) = 1;"
+            , "<?php ($a->b) = 1;"
+            , "<?php ($x) += 1;"
+            , "<?php ($x) ??= 1;"
+            , "<?php ($x) =& $y;"
+            , "<?php ([$a]) = $b;"
+            , "<?php (($a)) = 1;"
+            , "<?php unset(($a));"
+            , "<?php foreach ($x as ($v)) {}"
+            , "<?php foreach ($x as ($k) => $v) {}"
+            , "<?php foreach ($x as $k => &($v)) {}"
+            , "<?php $x = [&($a)];"
+            , "<?php $a = &($b);"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $x = 1;"
+            , "<?php ($a)->b = 1;"
+            , "<?php ($a)[0] = 1;"
+            , "<?php ($a)::$b = 1;"
+            , "<?php ($a->b)->c = 1;"
+            , "<?php (($a))->b = 1;"
+            , "<?php (f())->bar = 1;"
+            , "<?php [($a)] = $b;"
+            , "<?php list(($a)) = $b;"
+            , "<?php unset(($a)->b, ($a)[0]);"
+            , "<?php foreach ($x as ($a)->b) {}"
+            , "<?php $x = [&($a)->b];"
+            , "<?php $x = &($a)->b;"
+            , "<?php ($a = 1);"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects list() used outside destructuring assignments and foreach values (Issue #451)" $ do
+          forM_
+            [ "<?php $x = list($a, $b);"
+            , "<?php list($a, $b);"
+            , "<?php $y = match (list($a, $b)) { default => 1 };"
+            , "<?php $x = [list($a)];"
+            , "<?php return list($a);"
+            , "<?php (list($a)) = [1];"
+            , "<?php list($a) += [1];"
+            , "<?php list($a) =& $b;"
+            , "<?php isset(list($a));"
+            , "<?php empty(list($a));"
+            , "<?php unset(list($a));"
+            , "<?php foreach ($arr as &list($a, $b)) {}"
+            , "<?php foreach ($arr as list($a, $b) => $v) {}"
+            , "<?php [list($a)] = [[1]];"
+            , "<?php list([$a]) = [[1]];"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php list($a, $b) = [1, 2];"
+            , "<?php $y = list($a, $b) = [1, 2];"
+            , "<?php list($a, list($b, $c)) = [1, [2, 3]];"
+            , "<?php $a && list($b) = $c;"
+            , "<?php 1 + list($a) = $b;"
+            , "<?php foreach ($arr as list($a, $b)) {}"
+            , "<?php foreach ($arr as $k => list($a, $b)) {}"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects argument unpacking after named arguments (Issue #452)" $ do
+          forM_
+            [ "<?php f(name: $v, ...$rest);"
+            , "<?php f(...$a, name: $b, ...$c);"
+            , "<?php f(name: $b, ...$c, name2: $d);"
+            , "<?php new Foo(name: $v, ...$rest);"
+            , "<?php $o->m(name: $v, ...$rest);"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php f(...$rest, name: $v);"
+            , "<?php f(...$rest);"
+            , "<?php f(1, ...$a, name: $v);"
+            , "<?php f(...$a, ...$b);"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects increment and decrement on parenthesized operands (Issue #467)" $ do
+          forM_
+            [ "<?php ++($a);"
+            , "<?php ($a)--;"
+            , "<?php --($a);"
+            , "<?php ($a)++;"
+            , "<?php ++($a->b);"
+            , "<?php ($a->b)++;"
+            , "<?php ++($a[0]);"
+            , "<?php ($a[0])--;"
+            , "<?php ++(C::$x);"
+            , "<?php (C::$x)++;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php ++$a;"
+            , "<?php $a--;"
+            , "<?php ++($a)->b;"
+            , "<?php ($a)->b++;"
+            , "<?php ++($a)[0];"
+            , "<?php ($a)[0]--;"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects isset() on calls, non-variable expressions, and empty dimensions (Issue #468)" $ do
+          forM_
+            [ "<?php $x = isset(f());"
+            , "<?php $x = isset($a, f());"
+            , "<?php $x = isset($a->m());"
+            , "<?php $x = isset($a?->m());"
+            , "<?php $x = isset(C::m());"
+            , "<?php $x = isset(1);"
+            , "<?php $x = isset(C::X);"
+            , "<?php $x = isset(FOO);"
+            , "<?php $x = isset($a + $b);"
+            , "<?php $x = isset($a[]);"
+            , "<?php $x = isset($a[][0]);"
+            , "<?php $x = isset($a[]->b);"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $x = isset($a);"
+            , "<?php $x = isset(($a));"
+            , "<?php $x = isset($a->b);"
+            , "<?php $x = isset($a[0]);"
+            , "<?php $x = isset(C::$x);"
+            , "<?php $x = isset($a?->b, $a?->b->c, $a?->b[0]);"
+            , "<?php $x = isset(f()->b, f()[0]);"
+            , "<?php $x = isset(($a)->b, ($a)[0]);"
+            , "<?php $x = isset('abc'[0], [1][0], C::X[0]);"
+            , "<?php $x = isset((new C)->x, new C()->x);"
+            , "<?php $x = empty(f());"
+            ] assertRoundTripsProgram
+
+      , testCase "rejects postfix operations on numeric literals and non-dereferenceable primaries (Issue #473)" $ do
+          forM_
+            [ "<?php 1();"
+            , "<?php 1.5();"
+            , "<?php $x = 1->x;"
+            , "<?php $x = 1?->x;"
+            , "<?php $x = 1[0];"
+            , "<?php $x = 1::X;"
+            , "<?php $x = 1.5->x;"
+            , "<?php $x = 1.5[0];"
+            , "<?php $x = <<<E\nabc\nE\n[0];"
+            , "<?php $x = function() {}();"
+            , "<?php $x = isset($a)();"
+            , "<?php $x = empty($a)->x;"
+            , "<?php $x = eval('1')[0];"
+            , "<?php $x = exit(0)->x;"
+            ] assertRejectsProgram
+          forM_
+            [ "<?php $f();"
+            , "<?php $o->m();"
+            , "<?php 'abc'[0];"
+            , "<?php 'strlen'('a');"
+            , "<?php [1, 2][0];"
+            , "<?php (1)();"
+            , "<?php (1.5)();"
+            , "<?php $x = (1)->x;"
+            , "<?php $x = (1)[0];"
+            , "<?php $x = (function() {})();"
+            , "<?php $x = (<<<E\nabc\nE\n)[0];"
+            , "<?php $x = (exit(...))(0);"
+            ] assertRoundTripsProgram
+      ]
   ]
+
+assertRoundTripsProgram :: Text -> Assertion
+assertRoundTripsProgram src =
+  case parseProgram "test.php" src of
+    Left err -> assertFailure (T.unpack src ++ ": " ++ show (formatParseError err))
+    Right ast -> case parseProgram "test.php" (prettyPrint ast) of
+      Left err -> assertFailure (T.unpack src ++ ": pretty-printed round-trip failed: " ++ show (formatParseError err))
+      Right reparsed -> assertEqual (T.unpack src ++ ": round trip AST")
+        (stripAnnotations ast) (stripAnnotations reparsed)
 
 refAB :: Expr ()
 refAB = ExprAssignRef ()
