@@ -9,6 +9,10 @@ module Language.PHP.Parser.Type
 
 
 import Control.Applicative ((<|>))
+import Control.Monad (when)
+import Data.Char (isAsciiUpper, toLower)
+import Data.Maybe (listToMaybe, mapMaybe)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Language.PHP.Parser.Megaparsec as M
@@ -38,6 +42,9 @@ parseAtomicType = nullableType <|> parenthesizedIntersection <|> simpleType
     nullableType = withSpan $ do
       _ <- symbol "?"
       inner <- simpleType
+      case inner of
+        SimpleType _ qn -> validateNullable qn
+        _ -> pure ()
       pure (\sp -> NullableType sp inner)
 
     parenthesizedIntersection = parens $ do
@@ -63,7 +70,9 @@ parseIntersectionOnly = do
   (sp, types) <- spanned $ do
     t1 <- parseAtomicNonParen
     rest <- M.some (symbol "&" *> parseAtomicNonParen)
-    pure (t1 : rest)
+    let allTypes = t1 : rest
+    validateIntersection allTypes
+    pure allTypes
   pure (IntersectionType sp types)
 
 -- | Parse a bare type name, the only form allowed as an intersection member.
@@ -85,6 +94,7 @@ parseUnionOrIntersection = do
         [] -> parseUnionTail t1
         rest -> do
           let allTypes = t1 : rest
+          validateIntersection allTypes
           let sp = combineSpans (annotation t1) (annotation (last allTypes))
           pure (IntersectionType sp allTypes)
     _ -> parseUnionTail t1
@@ -96,13 +106,123 @@ parseUnionTail t1 = do
     [] -> pure t1
     rest -> do
       let allTypes = t1 : rest
-      failIfNullable allTypes
+      validateUnion allTypes
       let sp = combineSpans (annotation t1) (annotation (last allTypes))
       pure (UnionType sp allTypes)
 
+-- | Canonical, case-insensitive classification of a simple PHP type name
+-- for compound and nullable validation.
+data TypeAtom
+  = AtomStandalone !Text
+  | AtomNull
+  | AtomBool
+  | AtomTrue
+  | AtomFalse
+  | AtomArray
+  | AtomIterable
+  | AtomObject
+  | AtomScalar !Text
+  | AtomStatic
+  | AtomClass !NameKind ![Text]
+  deriving (Eq, Ord, Show)
+
+classifyTypeName :: QualifiedName a -> TypeAtom
+classifyTypeName (QualifiedName _ kind parts) =
+  let lowerASCII c = if isAsciiUpper c then toLower c else c
+      lower = map (T.map lowerASCII) parts
+  in case (kind, lower) of
+    (NameUnqualified, ["void"])     -> AtomStandalone "void"
+    (NameUnqualified, ["never"])    -> AtomStandalone "never"
+    (NameUnqualified, ["mixed"])    -> AtomStandalone "mixed"
+    (NameUnqualified, ["null"])     -> AtomNull
+    (NameUnqualified, ["bool"])     -> AtomBool
+    (NameUnqualified, ["true"])     -> AtomTrue
+    (NameUnqualified, ["false"])    -> AtomFalse
+    (NameUnqualified, ["array"])    -> AtomArray
+    (NameUnqualified, ["iterable"]) -> AtomIterable
+    (NameUnqualified, ["object"])   -> AtomObject
+    (NameUnqualified, ["int"])      -> AtomScalar "int"
+    (NameUnqualified, ["float"])    -> AtomScalar "float"
+    (NameUnqualified, ["string"])   -> AtomScalar "string"
+    (NameUnqualified, ["callable"]) -> AtomScalar "callable"
+    (NameUnqualified, ["static"])   -> AtomStatic
+    _                               -> AtomClass kind lower
+
+-- | Normalized union member: either a single type atom or a validated DNF
+-- intersection of class atoms.
+data UnionMember
+  = UnionAtom !TypeAtom
+  | UnionDNF !(S.Set TypeAtom)
+  deriving (Eq, Ord, Show)
+
+typeError :: String -> Parser a
+typeError = M.fancyFailure . S.singleton . M.ErrorFail
+
+validateNullable :: QualifiedName a -> Parser ()
+validateNullable qn = case classifyTypeName qn of
+  AtomNull -> typeError "null cannot be marked as nullable"
+  AtomStandalone name -> typeError ("Type " <> T.unpack name <> " cannot be marked as nullable")
+  _ -> pure ()
+
+validateIntersection :: [Type a] -> Parser ()
+validateIntersection = go S.empty
+  where
+    go _ [] = pure ()
+    go seen (t : ts) = case t of
+      SimpleType _ qn -> case classifyTypeName qn of
+        atom@(AtomClass _ _)
+          | atom `S.member` seen -> typeError "Duplicate type in intersection type is redundant"
+          | otherwise -> go (S.insert atom seen) ts
+        _ -> typeError "Only class or interface types may appear in an intersection type"
+      _ -> typeError "Only class or interface types may appear in an intersection type"
+
+validateUnion :: [Type a] -> Parser ()
+validateUnion types = do
+  failIfNullable types
+  let members = mapMaybe toUnionMember types
+  case listToMaybe (mapMaybe standaloneError members) of
+    Just err -> typeError err
+    Nothing -> pure ()
+  when (UnionAtom AtomTrue `elem` members && UnionAtom AtomFalse `elem` members) $
+    typeError "Type contains both true and false, bool must be used instead"
+  when (hasRedundantPair members) $
+    typeError "Duplicate or redundant type in union type"
+  where
+    toUnionMember = \case
+      SimpleType _ qn -> Just (UnionAtom (classifyTypeName qn))
+      DNFType _ [IntersectionType _ ts] ->
+        Just (UnionDNF (S.fromList [classifyTypeName qn | SimpleType _ qn <- ts]))
+      _ -> Nothing
+
+    standaloneError = \case
+      UnionAtom (AtomStandalone name) ->
+        Just ("Type " <> T.unpack name <> " can only be used as a standalone type")
+      _ -> Nothing
+
+    hasRedundantPair [] = False
+    hasRedundantPair (x : xs) =
+      any (\y -> subsumes x y || subsumes y x) xs || hasRedundantPair xs
+
+    traversableFQ = AtomClass NameFullyQualified ["traversable"]
+
+    subsumes a b
+      | a == b = True
+      | otherwise = case (a, b) of
+          (UnionAtom AtomBool, UnionAtom AtomTrue) -> True
+          (UnionAtom AtomBool, UnionAtom AtomFalse) -> True
+          (UnionAtom AtomIterable, UnionAtom AtomArray) -> True
+          (UnionAtom AtomIterable, UnionAtom atom) -> atom == traversableFQ
+          (UnionAtom AtomIterable, UnionDNF s) -> traversableFQ `S.member` s
+          (UnionAtom AtomObject, UnionAtom (AtomClass _ _)) -> True
+          (UnionAtom AtomObject, UnionAtom AtomStatic) -> True
+          (UnionAtom AtomObject, UnionDNF _) -> True
+          (UnionAtom c@(AtomClass _ _), UnionDNF s) -> c `S.member` s
+          (UnionDNF s1, UnionDNF s2) -> s1 `S.isSubsetOf` s2
+          _ -> False
+
 -- | The nullable shorthand (?Type) is only valid as a standalone type; it
 -- cannot be combined with union or intersection members.
-failIfNullable :: [Type Span] -> Parser ()
+failIfNullable :: [Type a] -> Parser ()
 failIfNullable types
   | any isNullableType types = M.label "type" M.empty
   | otherwise = pure ()
