@@ -659,6 +659,7 @@ parseExprWithGrammar grammar = parseExprRec
       <|> parseEval
       <|> parseExit
       <|> parseConstFetch
+      <|> parseReadonlyCallBase
       <|> parseParenthesized
 
     -- The AST has no parenthesis node, so the inner expression takes the
@@ -699,6 +700,14 @@ parseExprWithGrammar grammar = parseExprRec
 
     parseConstFetch = withSpan $ do
       qn <- parseClassName
+      pure (\sp -> ExprConstFetch sp qn)
+
+    -- PHP permits @readonly@ as a direct function call target when followed by @(@.
+    parseReadonlyCallBase = withSpan $ M.try $ do
+      qn <- withSpan $ do
+        tok <- keyword "readonly"
+        pure (\sp -> QualifiedName sp NameUnqualified [tok])
+      _ <- lookAhead (symbol "(")
       pure (\sp -> ExprConstFetch sp qn)
 
     parseNew = withSpan $ M.try $ do

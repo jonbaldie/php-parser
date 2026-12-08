@@ -1017,12 +1017,19 @@ parseFunction :: Parser (Stmt Span)
 parseFunction = withSpan $ do
   attrs <- M.try (parseAttributes <* keyword_ "function" <* M.notFollowedBy (symbol "("))
   byRef <- (True <$ symbol "&") <|> pure False
-  name <- identifier
+  name <- functionIdentifier
   params <- parens (parseParamList (parseParamInContext NonConstructorParam))
   retType <- parseReturnType
   Flow.checkFunctionReturnType retType
   body <- braces (Flow.withFunctionScope parseMixedBody)
   pure (\sp -> StmtFunction sp (FunctionDecl sp attrs byRef name params retType body))
+  where
+    -- PHP preserves @readonly@ as a standalone function name for compatibility.
+    functionIdentifier = M.label "identifier" $ lexeme $ withSpan $ M.try $ do
+      tok <- rawIdentifier
+      if isKeyword tok && T.toLower tok /= "readonly"
+        then M.empty
+        else pure (\sp -> Ident sp tok)
 
 -- | Promoted parameter context for validating parameter modifiers.
 data ParamContext
