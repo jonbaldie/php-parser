@@ -202,7 +202,7 @@ php84Tests = testGroup "PHP 8.4 Specifications"
             _ -> assertFailure "Expected MemberProperty"
           _ -> assertFailure "Expected StmtClass"
       -- Bodyless hook with an explicit parameter list.
-      let paramSrc = "<?php abstract class Base { abstract public int $count { set(string $val); } }"
+      let paramSrc = "<?php abstract class Base { abstract public string $count { set(string $val); } }"
       case parseProgram "test.php" paramSrc of
         Left err -> assertFailure (show (formatParseError err))
         Right (Program _ stmts) -> case stmts of
@@ -266,7 +266,7 @@ php84Tests = testGroup "PHP 8.4 Specifications"
               assertEqual "round-trip AST equal" (stripAnnotations prog) (stripAnnotations prog2)
 
   , testCase "bodyless hook with final modifier and parameter round-trips (Issue #6)" $ do
-      let src = "<?php abstract class A { abstract public int $count { final set(string $val); } }"
+      let src = "<?php abstract class A { abstract public string $count { final set(string $val); } }"
       case parseProgram "test.php" src of
         Left err -> assertFailure (show (formatParseError err))
         Right prog -> do
@@ -286,7 +286,7 @@ php84Tests = testGroup "PHP 8.4 Specifications"
           Left _ -> pure ()
           Right _ -> assertFailure ("expected parse failure for: " ++ show src)
       -- Hooks without a modifier, and with `final`, still parse.
-      case parseProgram "test.php" "<?php class C { public private(set) string $x { final get => \"x\"; } }" of
+      case parseProgram "test.php" "<?php class C { public private(set) string $x { final get => $this->x; } }" of
         Left err -> assertFailure (show (formatParseError err))
         Right _ -> pure ()
 
@@ -680,6 +680,8 @@ php84Tests = testGroup "PHP 8.4 Specifications"
             , "<?php class C { public string $x = 'a' { get => \"$this->x\"; } }"
             , "<?php class C { public int $x = 1 { get => $this->{'x'}; } }"
             , "<?php class C { public int $x = 1 { get => ($this)->x; } }"
+            , "<?php class C { public int $x1 = 1 { get => $this->{'x' . 1}; } }"
+            , "<?php class C { public int $x = 1 { get { $a = new class($this->x) { function __construct($x) {} }; return 1; } } }"
             , "<?php abstract class C { abstract public int $x = 1 { get => $this->x; set; } }"
             , "<?php class C { public function __construct(public int $x = 1 { get => 2; }) {} }"
             ]
@@ -733,6 +735,7 @@ php84Tests = testGroup "PHP 8.4 Specifications"
             , "<?php class C { public object $x { set(Foo $v) => $v; } }"
             , "<?php class C { public Foo $x { set(int $v) => $v; } }"
             , "<?php class C { public iterable $x { set(array $v) => []; } }"
+            , "<?php class C { public iterable $x { set(array|callable $v) => []; } }"
             , "<?php class C { public function __construct(public int $x { set(string $v) => 1; }) {} }"
             , "<?php abstract class C { abstract public int $x { set(string $v); } }"
             , "<?php interface I { public int $x { set(string $v); } }"
@@ -754,6 +757,7 @@ php84Tests = testGroup "PHP 8.4 Specifications"
             , "<?php class C { public true $x { set(bool $v) => true; } }"
             , "<?php class C { public array $x { set(iterable $v) => []; } }"
             , "<?php class C { public iterable $x { set(array|Traversable $v) => []; } }"
+            , "<?php class C { public iterable $x { set(array|\\Traversable $v) => []; } }"
             , "<?php class C { public Foo $x { set(Bar $v) => $v; } }"
             , "<?php class C { public Foo $x { set(object $v) => $v; } }"
             , "<?php class C { public Foo $x { set(callable $v) => $v; } }"

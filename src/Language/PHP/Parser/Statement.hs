@@ -19,7 +19,7 @@ module Language.PHP.Parser.Statement
 
 import Control.Applicative ((<|>), optional)
 import Control.Monad (void, when, unless)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Monoid (Any (..))
 import qualified Data.Set as S
 import qualified Data.Text as T
@@ -27,10 +27,16 @@ import qualified Language.PHP.Parser.Megaparsec as M
 import qualified Text.Megaparsec.Char as C
 
 import Language.PHP.AST
-import Language.PHP.Fold (queryExpr)
+import Language.PHP.Fold (queryExpr, queryStmt)
 import Language.PHP.Span (Span (..), SourcePos (..), combineSpans)
 import Language.PHP.Parser.Lexer
-import Language.PHP.Parser.Type (parseType, parseReturnType, disallowedPropertyType, disallowedConstantType)
+import Language.PHP.Parser.Type
+  ( parseType
+  , parseReturnType
+  , disallowedPropertyType
+  , disallowedConstantType
+  , isSetParamTypeCompatible
+  )
 import Language.PHP.Parser.Internal
   ( Grammar (..)
   , parseExprWithGrammar
@@ -42,6 +48,8 @@ import Language.PHP.Parser.Internal
   , hasEmptyDestructure
   , isAssignable
   , isWritable
+  , isPromotedParam
+  , findPromotedPropertyCollision
   )
 
 -- | Expression parser with full statements, parameters, and class members in closures and anonymous classes.
@@ -724,11 +732,12 @@ parseVisibility =
   <|> (Private <$ keyword "private")
 
 -- | Asymmetric write visibility e.g. private(set), protected(set).
+-- PHP lexes these as single case-insensitive tokens without internal whitespace.
 parseAsymmetricWriteVis :: Parser Visibility
-parseAsymmetricWriteVis = M.try $ do
-  vis <- parseVisibility
-  _ <- symbol "(set)"
-  pure vis
+parseAsymmetricWriteVis = lexeme $ M.try $
+  (Public <$ C.string' "public(set)")
+  <|> (Protected <$ C.string' "protected(set)")
+  <|> (Private <$ C.string' "private(set)")
 
 data ModifierPresence = ModifierAbsent | ModifierSeen
 
@@ -1017,11 +1026,6 @@ data ParamContext
   | NonConstructorParam
   deriving (Eq, Show)
 
--- | Whether a parameter declares promoted property modifiers.
-isPromotedParam :: Param a -> Bool
-isPromotedParam p = isJust (paramVis p) || isJust (paramWriteVis p) || paramReadonly p || paramFinal p
-  || not (null (paramHooks p))
-
 -- | Parameter parsing (supports constructor property promotion & asymmetric visibility).
 parseParam :: Parser (Param Span)
 parseParam = parseParamInContext ConstructorParam
@@ -1060,6 +1064,8 @@ parseParamInContext pCtx = withSpan $ do
         modifierError "Property hook list must not be empty"
       when (any isAbstractHook hooks) $
         modifierError "Non-abstract property hook must have a body"
+      let VarName _ propName = var
+      validateHookedProperty True propName vis wVis typ (isJust mDef) hooks
       pure hooks
     else pure []
   when (isFin && not (promotedByModifier || hasHooks)) $
@@ -1193,6 +1199,8 @@ checkMember ctx member = do
         forbidden ("Interface method " <> ifaceName <> "::" <> mName <> "() must not be final")
     (InterfaceContext _, MemberProperty pd)
       | null (propHooks pd) -> forbidden "Interfaces may not include properties"
+      | propVis (propModifier pd) == Just Private || propVis (propModifier pd) == Just Protected ->
+          forbidden "Property in interface cannot be protected or private"
       | any (\h -> case hookBody h of HookAbstract -> False; _ -> True) (propHooks pd) ->
           forbidden "Abstract property hook cannot have body"
       | any hookFinal (propHooks pd) ->
@@ -1224,15 +1232,16 @@ checkMember ctx member = do
     (AnonClassContext _, MemberProperty pd)
       | propAbstract (propModifier pd) ->
           forbidden "Anonymous class property must not be abstract"
-    (_, MemberProperty pd)
-      | propReadonly (propModifier pd) && isNothing (propType pd) ->
-          forbidden "Readonly property must have type"
     (ctx', MemberProperty pd)
-      | isReadonlyCtx ctx' -> do
-          when (propStatic (propModifier pd)) $
+      | propReadonly (propModifier pd) || isReadonlyCtx ctx' -> do
+          when (isReadonlyCtx ctx' && propStatic (propModifier pd)) $
             forbidden "Readonly classes cannot declare static properties"
           when (isNothing (propType pd)) $
-            forbidden "Readonly classes cannot declare untyped properties"
+            forbidden $ if propReadonly (propModifier pd)
+              then "Readonly property must have type"
+              else "Readonly classes cannot declare untyped properties"
+          when (any (isJust . snd) (propItems pd)) $
+            forbidden "Readonly property cannot have default value"
     (_, MemberEnumCase _) -> forbidden "Enum cases can only be used inside enum declarations"
     _ -> pure ()
   where
@@ -1305,6 +1314,8 @@ parseProperty implicitlyAbstract enclosingReadonly attrs = withSpan $ do
           modifierError "Non-abstract property hook must have a body"
         when (propAbstract modif && not hasAbstractHook) $
           modifierError "Abstract property must specify at least one abstract hook"
+        let VarName _ propName = firstVar
+        validateHookedProperty False propName (propVis modif) (propWriteVis modif) mType (isJust mFirstVal) hooks
         pure (\sp -> PropertyDecl sp attrs modif mType [(firstVar, mFirstVal)] hooks)
     else do
       when (propAbstract modif) $
@@ -1341,6 +1352,116 @@ isAbstractHook :: PropertyHook a -> Bool
 isAbstractHook h = case hookBody h of
   HookAbstract -> True
   _ -> False
+
+validateHookedProperty
+  :: Bool
+  -> T.Text
+  -> Maybe Visibility
+  -> Maybe Visibility
+  -> Maybe (Type Span)
+  -> Bool
+  -> [PropertyHook Span]
+  -> Parser ()
+validateHookedProperty allowVirtualDefault propName mVis mWriteVis mPropType hasDefault hooks
+  | null hooks = pure ()
+  | otherwise = do
+      let isBacked = any (isBackedHook propName) hooks
+          hasGet = any ((== HookGet) . hookType) hooks
+          hasSet = any ((== HookSet) . hookType) hooks
+          hasAsymmetricVis = maybe False (/= fromMaybe Public mVis) mWriteVis
+      when (not allowVirtualDefault && hasDefault && not isBacked) $
+        modifierError "Cannot specify default value for virtual hooked property"
+      when (not isBacked && hasAsymmetricVis) $ do
+        when (hasGet && not hasSet) $
+          modifierError "Read-only virtual property must not specify asymmetric visibility"
+        when (hasSet && not hasGet) $
+          modifierError "Write-only virtual property must not specify asymmetric visibility"
+      mapM_ checkSetHookParam hooks
+  where
+    checkSetHookParam h
+      | hookType h == HookSet
+      , Just (_, mParamType) <- hookParam h
+      , not (isSetParamTypeCompatible mPropType mParamType) =
+          modifierError "Type of parameter of set hook must be compatible with property type"
+      | otherwise = pure ()
+
+-- | An arrow @set => ...@ hook always writes to the backing store, and any
+-- concrete hook body referencing @$this->propName@ in the same scope backs it.
+isBackedHook :: T.Text -> PropertyHook a -> Bool
+isBackedHook propName hook = case (hookType hook, hookBody hook) of
+  (HookSet, HookExpr _) -> True
+  (_, HookExpr e)       -> exprReferencesThisProp propName e
+  (_, HookBlock stmts)  -> any (stmtReferencesThisProp propName) stmts
+  (_, HookAbstract)     -> False
+
+exprReferencesThisProp :: T.Text -> Expr a -> Bool
+exprReferencesThisProp propName = maybe False getAny . queryExpr (matchThisProp propName)
+
+matchThisProp :: T.Text -> Expr a -> Maybe Any
+matchThisProp propName = \case
+  ExprPropertyFetch _ recv member
+    | isThisVar recv && memberMatchesProp propName member -> Just (Any True)
+  ExprNullsafePropertyFetch _ recv member
+    | isThisVar recv && memberMatchesProp propName member -> Just (Any True)
+  ExprClosure {}       -> Just (Any False)
+  ExprArrowFunction {} -> Just (Any False)
+  ExprNewAnonClass _ _ _ args _ _ _ ->
+    Just (Any (any (exprReferencesThisProp propName . argExpr) args))
+  _                    -> Nothing
+  where
+    isThisVar (ExprVar _ (SimpleVar _ (VarName _ "this"))) = True
+    isThisVar _ = False
+
+    memberMatchesProp name (MemberIdent (Ident _ n)) = n == name
+    -- PHP can fold more member names than we can prove here. An unknown
+    -- name cannot establish that the property is virtual.
+    memberMatchesProp name (MemberExpr e) = maybe True (== name) (constStringExpr e)
+
+    constStringExpr (ExprLit _ (LitString _ s _)) = Just s
+    constStringExpr (ExprLit _ (LitInterpolated _ parts)) =
+      fmap T.concat (traverse literalPart parts)
+    constStringExpr (ExprLit _ (LitHeredoc _ _ s _ _)) = Just s
+    constStringExpr (ExprBinary _ OpConcat l r) =
+      (<>) <$> constStringExpr l <*> constStringExpr r
+    constStringExpr _ = Nothing
+
+    literalPart (StrLit s) = Just s
+    literalPart (StrExpr _) = Nothing
+
+stmtReferencesThisProp :: T.Text -> Stmt a -> Bool
+stmtReferencesThisProp propName = go
+  where
+    goExpr = exprReferencesThisProp propName
+    go = \case
+      StmtFunction {}  -> False
+      StmtClass {}     -> False
+      StmtInterface {} -> False
+      StmtTrait {}     -> False
+      StmtEnum {}      -> False
+      StmtBlock _ ss   -> any go ss
+      StmtIf _ c ts es mElse ->
+        goExpr c || any go ts
+        || any (\(ec, ess) -> goExpr ec || any go ess) es
+        || maybe False (any go) mElse
+      StmtWhile _ c ss -> goExpr c || any go ss
+      StmtDoWhile _ ss c -> any go ss || goExpr c
+      StmtFor _ is cs ns ss ->
+        any goExpr is || any goExpr cs || any goExpr ns || any go ss
+      StmtForeach _ arr mK v _ ss ->
+        goExpr arr || maybe False goExpr mK || goExpr v || any go ss
+      StmtSwitch _ c cases ->
+        goExpr c || any goCase cases
+      StmtTry _ ts catches mFin ->
+        any go ts
+        || any (any go . catchBody) catches
+        || maybe False (any go) mFin
+      StmtNamespace _ _ mSs -> maybe False (any go) mSs
+      StmtDeclare _ dirs mSs ->
+        any (goExpr . declareDirectiveValue) dirs || maybe False (any go) mSs
+      leaf -> maybe False getAny (queryStmt (matchThisProp propName) leaf)
+
+    goCase (SwitchCase _ ce ss) = goExpr ce || any go ss
+    goCase (SwitchDefault _ ss) = any go ss
 
 data HookHistory = NoHooks | GetSeen | SetSeen | GetAndSetSeen
 
@@ -1442,7 +1563,13 @@ parseClass = withSpan $ do
   mExtends <- optional (keyword "extends" *> qualifiedName)
   impls <- (keyword "implements" *> (qualifiedName `M.sepBy1` comma)) <|> pure []
   members <- braces (M.many (parseClassMemberInContext (ClassContext className (classReadonly modif) (classAbstract modif))))
+  checkPromotedPropertyCollision members
   pure (\sp -> StmtClass sp (ClassDecl sp attrs modif name mExtends impls members))
+
+checkPromotedPropertyCollision :: [ClassMember a] -> Parser ()
+checkPromotedPropertyCollision members = case findPromotedPropertyCollision members of
+  Just name -> M.fancyFailure (S.singleton (M.ErrorFail ("Cannot redeclare property $" <> T.unpack name)))
+  Nothing -> pure ()
 
 -- | Interface declaration.
 parseInterface :: Parser (Stmt Span)
@@ -1459,6 +1586,7 @@ parseTrait = withSpan $ do
   attrs <- M.try (parseAttributes <* keyword_ "trait")
   name <- declarationIdentifier
   members <- braces (M.many (parseClassMemberInContext TraitContext))
+  checkPromotedPropertyCollision members
   pure (\sp -> StmtTrait sp (TraitDecl sp attrs name members))
 
 -- | Enum declaration (pure or backed).

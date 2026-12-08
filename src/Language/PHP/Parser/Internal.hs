@@ -23,6 +23,8 @@ module Language.PHP.Parser.Internal
   , hasNullsafe
   , toClassTarget
   , parseClassName
+  , isPromotedParam
+  , findPromotedPropertyCollision
   ) where
 
 import Control.Applicative ((<|>), optional)
@@ -709,6 +711,9 @@ parseExprWithGrammar grammar = parseExprRec
           mExtends <- optional (keyword "extends" *> qualifiedName)
           impls <- (keyword "implements" *> (qualifiedName `M.sepBy1` comma)) <|> pure []
           members <- braces (M.many (gMember grammar isReadonlyAnon))
+          case findPromotedPropertyCollision members of
+            Just name -> M.fancyFailure (S.singleton (M.ErrorFail ("Cannot redeclare property $" <> T.unpack name)))
+            Nothing -> pure ()
           pure (\sp -> ExprNewAnonClass sp attrs modif args mExtends impls members)
         else do
           guard (null attrs)
@@ -1081,3 +1086,33 @@ parseClassName = qualifiedName <|> staticClassName
     staticClassName = withSpan $ do
       tok <- keyword "static"
       pure (\sp -> QualifiedName sp NameUnqualified [tok])
+
+-- | Whether a parameter declares promoted property modifiers or hooks.
+isPromotedParam :: Param a -> Bool
+isPromotedParam p =
+  isJust (paramVis p)
+    || isJust (paramWriteVis p)
+    || paramReadonly p
+    || paramFinal p
+    || not (null (paramHooks p))
+
+-- | First promoted constructor property that collides with an explicit
+-- property declaration in the same class or trait body.
+findPromotedPropertyCollision :: [ClassMember a] -> Maybe T.Text
+findPromotedPropertyCollision members =
+  List.find (`S.member` declaredNames) promotedNames
+  where
+    declaredNames = S.fromList
+      [ name
+      | MemberProperty pd <- members
+      , (VarName _ name, _) <- propItems pd
+      ]
+    promotedNames =
+      [ name
+      | MemberMethod md <- members
+      , let Ident _ mName = methodName md
+      , T.toLower mName == "__construct"
+      , p <- methodParams md
+      , isPromotedParam p
+      , let VarName _ name = paramName p
+      ]

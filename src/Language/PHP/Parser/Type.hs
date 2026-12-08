@@ -5,13 +5,14 @@ module Language.PHP.Parser.Type
   , parseReturnType
   , disallowedPropertyType
   , disallowedConstantType
+  , isSetParamTypeCompatible
   ) where
 
 
 import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Data.Char (isAsciiUpper, toLower)
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (isNothing, listToMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -259,4 +260,47 @@ disallowedTypeAmong names = go
       IntersectionType _ ts -> foldr (<|>) Nothing (map go ts)
       DNFType _ ts -> foldr (<|>) Nothing (map go ts)
 
+data HookAtom = HookKnown !TypeAtom | HookClass | HookTraversable
+  deriving (Eq)
+
+-- | Whether a @set@ hook parameter type is compatible with (contravariant to)
+-- its property type under PHP 8.4/8.5 compile-time rules.
+--
+-- An untyped property requires an untyped parameter and a typed property
+-- requires a typed parameter. Class-to-class and class-to-callable relations
+-- are permitted conservatively because inheritance and @__invoke@ are unknown
+-- at parse time (and PHP 8.5 allows class-to-callable).
+isSetParamTypeCompatible :: Maybe (Type a) -> Maybe (Type a) -> Bool
+isSetParamTypeCompatible Nothing Nothing = True
+isSetParamTypeCompatible Nothing (Just _) = False
+isSetParamTypeCompatible (Just _) Nothing = False
+isSetParamTypeCompatible (Just propT) (Just paramT) =
+  isNothing (disallowedTypeAmong ["void", "never", "static"] paramT)
+    && all (\p -> any (atomCoveredBy p) paramAtoms) propAtoms
+  where
+    propAtoms = normTypeAtoms propT
+    paramAtoms = normTypeAtoms paramT
+
+normTypeAtoms :: Type a -> [HookAtom]
+normTypeAtoms = \case
+  NullableType _ inner -> HookKnown AtomNull : normTypeAtoms inner
+  UnionType _ ts -> concatMap normTypeAtoms ts
+  DNFType _ ts -> concatMap normTypeAtoms ts
+  IntersectionType _ _ -> [HookClass]
+  SimpleType _ name -> case classifyTypeName name of
+    AtomIterable -> [HookKnown AtomArray, HookTraversable]
+    AtomClass NameFullyQualified ["traversable"] -> [HookTraversable]
+    AtomClass {} -> [HookClass]
+    atom -> [HookKnown atom]
+
+atomCoveredBy :: HookAtom -> HookAtom -> Bool
+atomCoveredBy _ (HookKnown (AtomStandalone "mixed")) = True
+atomCoveredBy (HookKnown AtomFalse) (HookKnown AtomBool) = True
+atomCoveredBy (HookKnown AtomTrue) (HookKnown AtomBool) = True
+atomCoveredBy HookClass (HookKnown AtomObject) = True
+atomCoveredBy HookClass (HookKnown (AtomScalar "callable")) = True
+atomCoveredBy HookTraversable (HookKnown AtomObject) = True
+atomCoveredBy HookTraversable HookClass = True
+atomCoveredBy HookClass HookTraversable = True
+atomCoveredBy a b = a == b
 

@@ -121,7 +121,7 @@ php82Tests = testGroup "PHP 8.2 Specifications"
                      , "<?php $c = new readonly class { public $x; };"
                      ]
           accepted = [ "<?php readonly class C { public int $x; }"
-                     , "<?php readonly class C { protected string $y = 'foo'; }"
+                     , "<?php readonly class C { protected string $y; }"
                      , "<?php readonly class C { private ?float $z; }"
                      , "<?php readonly class C { public int $x, $y; }"
                      , "<?php readonly class C { public readonly int $x; }"
