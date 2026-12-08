@@ -41,6 +41,7 @@ library
                     , Language.PHP.Parser.Statement
                     , Language.PHP.Pretty
     other-modules:    Language.PHP.Parser.State
+                    , Language.PHP.Parser.ControlFlow
                     , Language.PHP.Parser.Internal
                     , Language.PHP.Parser.Megaparsec
                     , Language.PHP.Parser.Name

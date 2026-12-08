@@ -37,8 +37,9 @@ import qualified Data.Text as T
 import qualified Language.PHP.Parser.Megaparsec as M
 import qualified Text.Megaparsec.Char as C
 import Language.PHP.AST
-import Language.PHP.Span (Span, combineSpans)
+import Language.PHP.Span (Span, combineSpans, spanStart)
 import Language.PHP.Parser.Lexer
+import qualified Language.PHP.Parser.ControlFlow as Flow
 import Language.PHP.Parser.Type (parseReturnType)
 
 -- | Recursive grammar knot containing parsers for constructs embedded in expressions.
@@ -269,7 +270,9 @@ parseExprWithGrammar grammar = parseExprRec
       <|> parsePrintWith pAssignment
 
     parseYieldWith pAssignment = withSpan $ do
+      offset <- M.getOffset
       _ <- keyword "yield"
+      Flow.checkYield offset
       isFrom <- (True <$ keyword "from") <|> pure False
       if isFrom
         then do
@@ -582,7 +585,7 @@ parseExprWithGrammar grammar = parseExprRec
         parseStaticAccess = do
           _ <- doubleColon
           (targetSp, target) <- spanned parseStaticTarget
-          let classTarget = toClassTarget base
+          classTarget <- staticAccessTarget base
           case target of
             Left varName -> do
               mArgs <- optional (spanned (parseCallArgsWith parseExprRec))
@@ -710,7 +713,8 @@ parseExprWithGrammar grammar = parseExprRec
           let args = maybe [] id mArgs
           mExtends <- optional (keyword "extends" *> qualifiedName)
           impls <- (keyword "implements" *> (qualifiedName `M.sepBy1` comma)) <|> pure []
-          members <- braces (M.many (gMember grammar isReadonlyAnon))
+          let parent = maybe Flow.ParentAbsent (const Flow.ParentDeferred) mExtends
+          members <- braces (Flow.withClassScope parent (M.many (gMember grammar isReadonlyAnon)))
           case findPromotedPropertyCollision members of
             Just name -> M.fancyFailure (S.singleton (M.ErrorFail ("Cannot redeclare property $" <> T.unpack name)))
             Nothing -> pure ()
@@ -748,7 +752,8 @@ parseExprWithGrammar grammar = parseExprRec
           _ <- doubleColon
           vn <- variableName
           let sp = combineSpans (annotation qn) (annotation vn)
-          pure (ExprStaticPropertyFetch sp (ClassTargetName qn) vn)
+          target <- staticAccessTarget (ExprConstFetch (annotation qn) qn)
+          pure (ExprStaticPropertyFetch sp target vn)
 
         chainNewVariable base = do
           mNext <- optional (parseNewVariableStep base)
@@ -811,7 +816,7 @@ parseExprWithGrammar grammar = parseExprRec
       params <- parens (parseParamList (gParam grammar))
       retType <- parseReturnType
       _ <- symbol "=>"
-      body <- parseAssignment
+      body <- Flow.withFunctionScope parseAssignment
       pure (\sp -> ExprArrowFunction sp attrs byRef isStatic params retType body)
 
     parseClosure = withSpan $ M.try $ do
@@ -824,7 +829,7 @@ parseExprWithGrammar grammar = parseExprRec
       params <- parens (parseParamList (gParam grammar))
       uses <- (keyword "use" *> parens (parseClosureUse `M.sepEndBy` comma)) <|> pure []
       retType <- parseReturnType
-      body <- braces (gBody grammar)
+      body <- braces (Flow.withFunctionScope (gBody grammar))
       pure (\sp -> ExprClosure sp attrs byRef isStatic params uses retType body)
       where
         parseClosureUse = do
@@ -975,7 +980,7 @@ parseAttributeGroupWith pExpr = withSpan $ do
 parseAttributeWith :: Parser (Expr Span) -> Parser (Attribute Span)
 parseAttributeWith pExpr = withSpan $ do
   qn <- qualifiedName
-  mArgs <- optional (parens (parseArgList (parseArgWith pExpr)))
+  mArgs <- optional (parens (Flow.deferParentCheck (parseArgList (parseArgWith pExpr))))
   let args = maybe [] id mArgs
   if any argUnpack args
     then fail "Cannot use unpacking in attribute argument list"
@@ -1078,6 +1083,16 @@ parseParamList p = do
 toClassTarget :: Expr a -> ClassTarget a
 toClassTarget (ExprConstFetch _ qn) = ClassTargetName qn
 toClassTarget e                     = ClassTargetExpr e
+
+-- Parentheses make @parent@ a constant expression whose value supplies the
+-- class name. Keep the expression target so the printer preserves them.
+staticAccessTarget :: Expr Span -> Parser (ClassTarget Span)
+staticAccessTarget base@(ExprConstFetch sp (QualifiedName nameSp NameUnqualified [name]))
+  | T.toLower name == "parent" =
+      if spanStart sp == spanStart nameSp
+        then Flow.checkParentAccess nameSp *> pure (toClassTarget base)
+        else pure (ClassTargetExpr base)
+staticAccessTarget base = pure (toClassTarget base)
 
 -- | Class name, including late static binding `static`.
 parseClassName :: Parser (QualifiedName Span)

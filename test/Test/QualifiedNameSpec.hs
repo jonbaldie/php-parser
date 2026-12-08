@@ -62,12 +62,16 @@ qualifiedNameTests = testGroup "Qualified name identity"
         Left err -> assertFailure (show err)
   , testGroup "type keyword policy"
       [ testCase (T.unpack source) $
-          case parseProgram "test.php" ("<?php function f(" <> source <> " $x): " <> source <> " {}") of
-            Right (Program _ [StmtFunction _ fn]) -> do
-              let expected = Just (SimpleType () (QualifiedName () NameUnqualified [source]))
-              map (fmap stripAnnotations . paramType) (funcParams fn) @?= [expected]
-              fmap stripAnnotations (funcReturnType fn) @?= expected
+          case parseProgram "test.php"
+            ("<?php class C extends P { function f(" <> source <> " $x): " <> source <> " {} }") of
+            Right (Program _ [StmtClass _ cls]) -> case classMembers cls of
+              [MemberMethod method] -> do
+                let expected = Just (SimpleType () (QualifiedName () NameUnqualified [source]))
+                map (fmap stripAnnotations . paramType) (methodParams method) @?= [expected]
+                fmap stripAnnotations (methodReturnType method) @?= expected
+              _ -> assertFailure "Expected one method"
             result -> assertFailure (show result)
+      -- Static parameter types are a pinned PHP oracle divergence.
       | source <- ["array", "callable", "static", "ArRaY", "CALLABLE", "STATIC", "int", "self", "parent"]
       ]
   , testGroup "invalid type keywords"

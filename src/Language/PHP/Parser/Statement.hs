@@ -30,6 +30,7 @@ import Language.PHP.AST
 import Language.PHP.Fold (queryExpr, queryStmt)
 import Language.PHP.Span (Span (..), SourcePos (..), combineSpans)
 import Language.PHP.Parser.Lexer
+import qualified Language.PHP.Parser.ControlFlow as Flow
 import Language.PHP.Parser.Type
   ( parseType
   , parseReturnType
@@ -80,7 +81,7 @@ parseArg = parseArgWith parseExpr
 -- Nothing precedes a program, so its trivia is whatever follows the last
 -- statement: comments with no later node to lead.
 parseProgram :: Parser (Program Span)
-parseProgram = do
+parseProgram = Flow.withFileScope $ do
   (sp, stmts) <- spanned parseProgramBody
   takeTrivia >>= recordTrivia sp
   pure (Program sp stmts)
@@ -338,6 +339,7 @@ parseGoto = withSpan $ do
   keyword_ "goto"
   lbl <- identifier
   _ <- statementTerminator
+  Flow.recordGoto lbl
   pure (\sp -> StmtGoto sp lbl)
 
 -- | Label statement: label:
@@ -345,6 +347,7 @@ parseLabel :: Parser (Stmt Span)
 parseLabel = withSpan $ M.try $ do
   lbl <- identifier
   _ <- lexeme (C.char ':' <* M.notFollowedBy (C.char ':'))
+  Flow.recordLabel lbl
   pure (\sp -> StmtLabel sp lbl)
 
 -- | Unset statement: unset($a, $b['k']);
@@ -417,19 +420,20 @@ parseStaticStmt = withSpan $ M.try $ do
 
 -- | Break statement.
 parseBreak :: Parser (Stmt Span)
-parseBreak = withSpan $ do
-  keyword_ "break"
-  mNum <- optional parseExpr
-  _ <- statementTerminator
-  pure (\sp -> StmtBreak sp mNum)
+parseBreak = parseLoopTransfer "break" StmtBreak
 
 -- | Continue statement.
 parseContinue :: Parser (Stmt Span)
-parseContinue = withSpan $ do
-  keyword_ "continue"
+parseContinue = parseLoopTransfer "continue" StmtContinue
+
+parseLoopTransfer :: T.Text -> (Span -> Maybe (Expr Span) -> Stmt Span) -> Parser (Stmt Span)
+parseLoopTransfer op stmt = withSpan $ do
+  offset <- M.getOffset
+  keyword_ op
   mNum <- optional parseExpr
   _ <- statementTerminator
-  pure (\sp -> StmtContinue sp mNum)
+  Flow.checkLoopTransfer offset (T.unpack op) mNum
+  pure (\sp -> stmt sp mNum)
 
 -- | Return statement.
 parseReturn :: Parser (Stmt Span)
@@ -507,7 +511,7 @@ parseWhile :: Parser (Stmt Span)
 parseWhile = withSpan $ do
   keyword_ "while"
   cond <- parens parseExpr
-  altBranch cond <|> braceBranch cond
+  Flow.withLoop (altBranch cond <|> braceBranch cond)
   where
     altBranch cond = do
       _ <- colon
@@ -523,7 +527,7 @@ parseWhile = withSpan $ do
 parseDoWhile :: Parser (Stmt Span)
 parseDoWhile = withSpan $ do
   keyword_ "do"
-  body <- (braces parseMixedBody) <|> ((\s -> [s]) <$> parseStmt)
+  body <- Flow.withLoop (braces parseMixedBody <|> ((\s -> [s]) <$> parseStmt))
   keyword_ "while"
   cond <- parens parseExpr
   _ <- semi
@@ -540,7 +544,7 @@ parseFor = withSpan $ do
   _ <- semi
   incrs <- parseExpr `M.sepBy` comma
   _ <- symbol ")"
-  altBranch inits conds incrs <|> braceBranch inits conds incrs
+  Flow.withLoop (altBranch inits conds incrs <|> braceBranch inits conds incrs)
   where
     altBranch inits conds incrs = do
       _ <- colon
@@ -580,7 +584,7 @@ parseForeach = withSpan $ do
   unless (maybe True isWritable mKey && (if byRef then isWritable val else isAssignable val)) $
     fail "Cannot assign foreach target to a non-writable expression"
   _ <- symbol ")"
-  altBranch arr mKey val byRef <|> braceBranch arr mKey val byRef
+  Flow.withLoop (altBranch arr mKey val byRef <|> braceBranch arr mKey val byRef)
   where
     altBranch arr mKey val byRef = do
       _ <- colon
@@ -597,7 +601,7 @@ parseSwitch :: Parser (Stmt Span)
 parseSwitch = withSpan $ do
   keyword_ "switch"
   expr <- parens parseExpr
-  braceBranch expr <|> altBranch expr
+  Flow.withLoop (braceBranch expr <|> altBranch expr)
   where
     braceBranch expr = do
       cases <- braces (M.many parseSwitchCase)
@@ -1016,7 +1020,8 @@ parseFunction = withSpan $ do
   name <- identifier
   params <- parens (parseParamList (parseParamInContext NonConstructorParam))
   retType <- parseReturnType
-  body <- braces parseMixedBody
+  Flow.checkFunctionReturnType retType
+  body <- braces (Flow.withFunctionScope parseMixedBody)
   pure (\sp -> StmtFunction sp (FunctionDecl sp attrs byRef name params retType body))
 
 -- | Promoted parameter context for validating parameter modifiers.
@@ -1049,7 +1054,7 @@ parseParamInContext pCtx = withSpan $ do
     modifierError "Property with asymmetric visibility must have type"
   when promotedByModifier $ checkPromotedType typ
   var <- variableName
-  mDef <- optional (symbol "=" *> parseExpr)
+  mDef <- optional (symbol "=" *> Flow.deferParentCheck parseExpr)
   hasHooks <- (True <$ lookAhead (symbol "{")) <|> pure False
   hooks <- if hasHooks
     then do
@@ -1282,7 +1287,7 @@ parseMethod ctx attrs = withSpan $ do
   retType <- parseReturnType
   body <- if isAbs
     then semi *> pure Nothing
-    else Just <$> braces parseMixedBody
+    else Just <$> braces (Flow.withMethodScope parseMixedBody)
   pure (\sp -> MethodDecl sp attrs modif byRef name params retType body)
 
 -- | Property with optional PHP 8.4 hooks and asymmetric visibility.
@@ -1488,7 +1493,7 @@ parsePropertyHook = withSpan $ do
   mParam <- if hookT == HookSet
     then optional (parens parseHookParam)
     else pure Nothing
-  body <- parseHookBody
+  body <- Flow.withMethodScope parseHookBody
   pure (\sp -> PropertyHook sp attrs isFinal byRef hookT mParam body)
   where
     parseHookParam = do
@@ -1562,7 +1567,9 @@ parseClass = withSpan $ do
   name@(Ident _ className) <- declarationIdentifier
   mExtends <- optional (keyword "extends" *> qualifiedName)
   impls <- (keyword "implements" *> (qualifiedName `M.sepBy1` comma)) <|> pure []
-  members <- braces (M.many (parseClassMemberInContext (ClassContext className (classReadonly modif) (classAbstract modif))))
+  let ctx = ClassContext className (classReadonly modif) (classAbstract modif)
+      parent = maybe Flow.ParentAbsent (const Flow.ParentDeferred) mExtends
+  members <- braces (Flow.withClassScope parent (M.many (parseClassMemberInContext ctx)))
   checkPromotedPropertyCollision members
   pure (\sp -> StmtClass sp (ClassDecl sp attrs modif name mExtends impls members))
 
@@ -1577,7 +1584,7 @@ parseInterface = withSpan $ do
   attrs <- M.try (parseAttributes <* keyword_ "interface")
   name@(Ident _ ifaceName) <- declarationIdentifier
   extends <- (keyword "extends" *> (qualifiedName `M.sepBy1` comma)) <|> pure []
-  members <- braces (M.many (parseClassMemberInContext (InterfaceContext ifaceName)))
+  members <- braces (Flow.withClassScope Flow.ParentDeferred (M.many (parseClassMemberInContext (InterfaceContext ifaceName))))
   pure (\sp -> StmtInterface sp (InterfaceDecl sp attrs name extends members))
 
 -- | Trait declaration.
@@ -1585,7 +1592,7 @@ parseTrait :: Parser (Stmt Span)
 parseTrait = withSpan $ do
   attrs <- M.try (parseAttributes <* keyword_ "trait")
   name <- declarationIdentifier
-  members <- braces (M.many (parseClassMemberInContext TraitContext))
+  members <- braces (Flow.withClassScope Flow.ParentDeferred (M.many (parseClassMemberInContext TraitContext)))
   checkPromotedPropertyCollision members
   pure (\sp -> StmtTrait sp (TraitDecl sp attrs name members))
 
@@ -1596,7 +1603,8 @@ parseEnum = withSpan $ do
   name@(Ident _ enumName) <- declarationIdentifier
   mBacked <- optional (colon *> parseEnumBackingType)
   impls <- (keyword "implements" *> (qualifiedName `M.sepBy1` comma)) <|> pure []
-  members <- braces (M.many (parseClassMemberInContext (EnumContext enumName (isJust mBacked))))
+  let ctx = EnumContext enumName (isJust mBacked)
+  members <- braces (Flow.withClassScope Flow.ParentAbsent (M.many (parseClassMemberInContext ctx)))
   pure (\sp -> StmtEnum sp (EnumDecl sp attrs name mBacked impls members))
 
 -- | Backed enums must be backed by @int@ or @string@; PHP identifiers match case-insensitively.
