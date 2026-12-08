@@ -11,7 +11,8 @@ import Language.PHP
 
 statementTests :: TestTree
 statementTests = testGroup "Statement & Declaration Specifications"
-  [ testCase "Attributes on classes, methods, and parameters" $ do
+  [ lexicalContextTests
+  , testCase "Attributes on classes, methods, and parameters" $ do
       let src = "<?php #[Entity] class Post { #[Id, GeneratedValue] public int $id; #[Route('/posts')] public function show(#[CurrentUser] User $user): void {} }"
       case parseProgram "test.php" src of
         Left err -> assertFailure (show (formatParseError err))
@@ -2067,6 +2068,121 @@ statementTests = testGroup "Statement & Declaration Specifications"
 
 
 
+
+lexicalContextTests :: TestTree
+lexicalContextTests = testGroup "Lexical context"
+  [ cases "Goto cannot enter a loop or switch (#438)"
+      [ "goto L; while (0) { L: echo 1; }"
+      , "goto L; switch (1) { case 1: L: echo 1; }"
+      , "while (1) { goto L; } while (1) { L: ; }"
+      , "while (1) { goto L; foreach ($xs as $x): L: ; endforeach; }"
+      , "goto L; for (;;): L: ; endfor;"
+      , "goto L; do { L: ; } while (0);"
+      , "goto L; switch ($x): case 1: L: ; endswitch;"
+      ]
+      [ "while (1) { goto L; L: ; }"
+      , "while (1) { switch ($x) { case 1: goto L; } L: ; }"
+      , "while (1): goto L; endwhile; L: ;"
+      , "goto L; if ($x) { L: ; }"
+      , "switch ($x) { case 1: goto L; case 2: L: ; }"
+      ]
+  , cases "Labels are unique, case-sensitive, and local to a callable (#445)"
+      [ "goto nowhere;"
+      , "L: echo 1; L: echo 2;"
+      , "function f() { L: echo 1; } goto L;"
+      , "goto L; function f() { L: echo 1; }"
+      , "goto L; echo 1; l: echo 2;"
+      , "L: L: echo 1;"
+      , "L: $f = function () { goto L; };"
+      , "$f = fn() => function () { goto L; }; L: ;"
+      , "class C { function f() { goto L; } function g() { L: ; } }"
+      ]
+      [ "goto L; echo 1; L: echo 2;"
+      , "goto L; ?>outside PHP<?php L: ;"
+      , "namespace A { goto L; } namespace B { L: }"
+      , "L: ; l: ;"
+      , "L: ; function f() { L: ; goto L; } $f = function () { goto L; L: ; };"
+      ]
+  , cases "Yield requires a function body (#448)"
+      [ "$x = yield 1;"
+      , "$x = yield from $gen;"
+      , "if ($x) { yield; }"
+      , "$x = function () { yield 1; }; yield 2;"
+      ]
+      [ "function g() { $x = yield 1; }"
+      , "class C { function g() { yield from $this->items; } }"
+      , "$f = function () { yield 1; }; $g = static fn() => yield from [];"
+      , "class C { public $x { get => yield 1; } }"
+      , "echo \"yield 1\"; echo 'yield from $gen';"
+      ]
+  , cases "Break and continue target an enclosing loop or switch (#456)"
+      [ "while (1) { break 2; }"
+      , "while (1) { continue 2; }"
+      , "while (1) { break 0; }"
+      , "break;"
+      , "continue;"
+      , "for (;;) { break +1; }"
+      , "do { continue (1 + 0); } while (0);"
+      , "foreach ($xs as $x): break 1.0; endforeach;"
+      , "while (1) { $f = function () { continue; }; }"
+      , "while (1) { function f() { break; } }"
+      , "while (1) { $obj = new class { function f() { break; } }; }"
+      ]
+      [ "while (1) { break 1; }"
+      , "while (1) { while (1) { break 2; } }"
+      , "for (;;): switch ($x) { case 1: continue (0x2); } endfor;"
+      , "foreach ($xs as $x) continue (0b1);"
+      , "do { break 01; } while (0);"
+      , "switch ($x): case 1: continue; endswitch;"
+      , "while (1) { $f = function () { while (1) break; }; break; }"
+      ]
+  , cases "Direct parent access in a class with no parent (#461)"
+      [ "class C { public function m() { return parent::X; } }"
+      , "class C { function m() { PARENT /* receiver */ ::m(); } }"
+      , "class C { function m() { return parent::$x; } }"
+      , "$x = new class { function m() { return parent::X; } };"
+      , "class C extends P { function m() { return new class { function n() { return parent::X; } }; } }"
+      , "enum E { function m() { return parent::class; } }"
+      , "class C { public $x { get => parent::X; } }"
+      , "class C { function m() { return new parent::$x; } }"
+      ]
+      [ "class C extends P { public function m() { return parent::X; } }"
+      , "class C { function m() { return new class extends P { function n() { return parent::X; } }; } }"
+      , "trait T { function m() { return parent::X; } }"
+      , "class C { const X = parent::X; function m($x = parent::X) {} }"
+      , "class C { function m() { return [fn() => parent::X, static function () { return parent::X; }]; } }"
+      , "class C { function m() { return #[A(parent::X)] fn($x = parent::Y) => $x; } }"
+      , "class C { function m() { return [(parent)::X, Foo\\parent::X, \"$name\"::X]; } }"
+      ]
+  , cases "Class-relative return types in named functions (#433)"
+      [ "function f(): static { return new stdClass(); }"
+      , "function f(): self { return new stdClass(); }"
+      , "function f(): parent { return new stdClass(); }"
+      , "function f(): ?SELF {}"
+      , "function f(): (self&A)|B {}"
+      , "namespace N; function f(): A|namespace\\parent {}"
+      , "class C { function m() { function f(): self {} } }"
+      ]
+      [ "class C extends P { function make(): static {} function copy(): self {} function base(): parent {} }"
+      , "function f(): Foo\\Bar {}"
+      , "$f = function (): static {}; $g = fn(): self => null;"
+      , "class C { function m() { return function (): parent {}; } }"
+      ]
+  , testCase "Parenthesized parent access survives parse and print" $ do
+      let source = "<?php class C { function m() { return (parent)::X; } }"
+      case parseProgram "test.php" source of
+        Left err -> assertFailure (T.unpack (formatParseError err))
+        Right ast -> case parseProgram "printed.php" (prettyPrint ast) of
+          Left err -> assertFailure (T.unpack (formatParseError err))
+          Right printed ->
+            assertEqual "printed AST" (stripAnnotations ast) (stripAnnotations printed)
+  ]
+  where
+    cases name rejected accepted = testGroup name
+      [ testGroup "rejects" (map (check assertParsesFail) rejected)
+      , testGroup "accepts" (map (check assertParsesOk) accepted)
+      ]
+    check assertion source = testCase (T.unpack source) (assertion ("<?php " <> source))
 
 assertParsesOk :: Text -> Assertion
 assertParsesOk src = case parseProgram "test.php" src of
