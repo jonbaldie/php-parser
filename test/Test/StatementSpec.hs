@@ -2064,6 +2064,175 @@ statementTests = testGroup "Statement & Declaration Specifications"
         , "<?php class C { public int $y; public function __construct(public int $x) {} }"
         , "<?php $o = new class { public int $x; public function __construct(int $x) {} };"
         ]
+
+    , testGroup "Function named readonly (Issue #464)"
+        [ testCase "accepts function named readonly and calls to it" $ do
+            case parseProgram "test.php" "<?php function readonly() {}" of
+              Left err -> assertFailure (show (formatParseError err))
+              Right (Program _ [StmtFunction _ fd]) ->
+                assertEqual "function name" "readonly" (let Ident _ n = funcName fd in n)
+              other -> assertFailure ("Expected StmtFunction, got: " ++ show other)
+            mapM_ assertParsesOk
+              [ "<?php function &readonly() {}"
+              , "<?php function READONLY() {}"
+              , "<?php readonly();"
+              , "<?php readonly(1);"
+              , "<?php readonly(...);"
+              , "<?php \\readonly();"
+              , "<?php Foo\\readonly();"
+              , "<?php function readonly2() {}"
+              , "<?php class C { function readonly() {} }"
+              , "<?php readonly class C {}"
+              ]
+        , testCase "round-trips function readonly declaration and call" $ do
+            let src = "<?php\nfunction readonly() {}\nreadonly();"
+            case parseProgram "test.php" src of
+              Left err -> assertFailure (show (formatParseError err))
+              Right ast -> do
+                let printed = prettyPrint ast
+                case parseProgram "test.php" printed of
+                  Left err2 -> assertFailure ("Reparse failed:\n" ++ T.unpack printed ++ "\nError: " ++ show (formatParseError err2))
+                  Right ast2 -> assertEqual "round-trip AST matches" (stripAnnotations ast) (stripAnnotations ast2)
+        , testCase "rejects other keywords as function names and bare readonly expressions" $ do
+            mapM_ assertParsesFail
+              [ "<?php function match() {}"
+              , "<?php function static() {}"
+              , "<?php echo readonly;"
+              , "<?php (readonly)();"
+              , "<?php readonly::foo();"
+              , "<?php new readonly();"
+              ]
+        ]
+    , testGroup "Trait alias with visibility and semi-reserved names (Issue #465)"
+        [ testCase "accepts trait alias with visibility and static method name" $ do
+            let src = "<?php class C { use T { m as private static; } }"
+            case parseProgram "test.php" src of
+              Left err -> assertFailure (show (formatParseError err))
+              Right ast@(Program _ [StmtClass _ cd]) -> do
+                case classMembers cd of
+                  [MemberTraitUse tu] -> case traitUseAdaptations tu of
+                    [TraitAlias _ Nothing (Ident _ "m") (Just Private) (Just (Ident _ "static"))] -> pure ()
+                    other -> assertFailure ("Expected TraitAlias private static, got: " ++ show other)
+                  other -> assertFailure ("Expected MemberTraitUse, got: " ++ show other)
+                let printed = prettyPrint ast
+                case parseProgram "test.php" printed of
+                  Left err2 -> assertFailure ("Reparse failed:\n" ++ T.unpack printed ++ "\nError: " ++ show (formatParseError err2))
+                  Right ast2 -> assertEqual "round-trip AST matches" (stripAnnotations ast) (stripAnnotations ast2)
+              other -> assertFailure ("Expected StmtClass, got: " ++ show other)
+        , testCase "accepts valid trait alias and precedence forms with semi-reserved names" $ do
+            mapM_ assertParsesOk
+              [ "<?php class C { use T { m as public static; } }"
+              , "<?php class C { use T { m as protected static; } }"
+              , "<?php class C { use T { T::m as private static; } }"
+              , "<?php class C { use T { m as private final; } }"
+              , "<?php class C { use T { m as private public; } }"
+              , "<?php class C { use T { m as private match; } }"
+              , "<?php class C { use T { m as match; } }"
+              , "<?php class C { use T { m as var; } }"
+              , "<?php class C { use T { m as private; } }"
+              , "<?php class C { use T { m as private alias; } }"
+              , "<?php class C { use T { static as foo; } }"
+              , "<?php class C { use T { T::static insteadof U; } }"
+              ]
+        , testCase "rejects invalid trait alias modifier forms" $ do
+            mapM_ assertParsesFail
+              [ "<?php class C { use T { m as static; } }"
+              , "<?php class C { use T { m as abstract; } }"
+              , "<?php class C { use T { m as readonly; } }"
+              , "<?php class C { use T { m as static foo; } }"
+              , "<?php class C { use T { m as private static foo; } }"
+              , "<?php class C { use T { m as ; } }"
+              ]
+        ]
+    , testGroup "Reserved words as global constant names (Issue #466)"
+        [ testCase "rejects keywords as global and namespace constant names" $ do
+            mapM_ assertParsesFail
+              [ "<?php const match = 1;"
+              , "<?php const list = 1;"
+              , "<?php const readonly = 1;"
+              , "<?php const static = 1;"
+              , "<?php const class = 1;"
+              , "<?php const A = 1, match = 2;"
+              , "<?php namespace N; const match = 1;"
+              , "<?php namespace N { const list = 1; }"
+              ]
+        , testCase "preserves valid global constants and semi-reserved class constants" $ do
+            mapM_ assertParsesOk
+              [ "<?php const get = 1;"
+              , "<?php const enum = 1;"
+              , "<?php const FOO = 1, BAR = 2;"
+              , "<?php class C { const match = 1; const list = 1; const readonly = 1; }"
+              , "<?php enum E { case match; }"
+              ]
+        ]
+    , testGroup "Nested const declarations rejected (Issue #469)"
+        [ testCase "rejects const declarations inside functions and blocks" $ do
+            mapM_ assertParsesFail
+              [ "<?php function f() { const X = 1; }"
+              , "<?php if (1) { const X = 1; }"
+              , "<?php if (1) const X = 1;"
+              , "<?php if (1): const X = 1; endif;"
+              , "<?php { const X = 1; }"
+              , "<?php class C { function f() { const X = 1; } }"
+              , "<?php $f = function () { const X = 1; };"
+              , "<?php while (0) { const X = 1; }"
+              , "<?php for (;;) { const X = 1; }"
+              , "<?php foreach ($a as $b) { const X = 1; }"
+              , "<?php do { const X = 1; } while (0);"
+              , "<?php switch (1) { case 1: const X = 1; }"
+              , "<?php try { const X = 1; } finally {}"
+              , "<?php declare(ticks=1) { const X = 1; }"
+              , "<?php declare(ticks=1) const X = 1;"
+              , "<?php namespace A { if (1) { const X = 1; } }"
+              ]
+        , testCase "preserves top-level, namespace, and member const declarations" $ do
+            mapM_ assertParsesOk
+              [ "<?php const X = 1;"
+              , "<?php #[Attr] const X = 1;"
+              , "<?php namespace A; const X = 1;"
+              , "<?php namespace A { const X = 1; }"
+              , "<?php namespace { const X = 1; }"
+              , "<?php namespace A { ?>ok<?php const X = 1; }"
+              , "<?php declare(ticks=1); const X = 1;"
+              , "<?php class C { const X = 1; }"
+              , "<?php interface I { const X = 1; }"
+              , "<?php trait T { const X = 1; }"
+              , "<?php enum E { const X = 1; }"
+              , "<?php function f() { class C { const X = 1; } }"
+              ]
+        ]
+    , testGroup "By-reference static variable declarations rejected (Issue #472)"
+        [ testCase "rejects by-reference static variables and bare static expressions" $ do
+            mapM_ assertParsesFail
+              [ "<?php function f() { static &$x = 1; }"
+              , "<?php function f() { static &$x; }"
+              , "<?php function f() { static $x = 1, &$y = 2; }"
+              , "<?php static &$x = 1;"
+              , "<?php static;"
+              , "<?php static + 1;"
+              , "<?php $x = static;"
+              , "<?php static();"
+              , "<?php (static)::$x;"
+              ]
+        , testCase "preserves static variable declarations and valid late static binding" $ do
+            mapM_ assertParsesOk
+              [ "<?php function f() { static $x = 1; }"
+              , "<?php function f() { static $x = 1, $y; }"
+              , "<?php static $x = 1;"
+              , "<?php function f() { global $x; $x = &$y; }"
+              , "<?php static::foo();"
+              , "<?php static::$x;"
+              , "<?php static::$x = 1;"
+              , "<?php static::C;"
+              , "<?php static::class;"
+              , "<?php static::foo(...);"
+              , "<?php new static;"
+              , "<?php new static();"
+              , "<?php $x instanceof static;"
+              , "<?php $f = static function () {};"
+              , "<?php $f = static fn () => 1;"
+              ]
+        ]
   ]
 
 
