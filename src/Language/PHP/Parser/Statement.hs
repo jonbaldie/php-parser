@@ -3,7 +3,7 @@
 module Language.PHP.Parser.Statement
   ( parseProgram
   , parseProgramBody
-  , parseStmt
+  , parseStmtWithConst
   , parseClassMember
   , parseClassMemberInContext
   , ClassContext (..)
@@ -1048,10 +1048,20 @@ containsNew = maybe False getAny . queryExpr (\case
 -- | Top-level constant declaration statement.
 -- Unlike class member constants, global constants forbid visibility modifiers,
 -- 'final', type annotations, and reserved keywords as names.
+constantIdentifier :: Parser (Ident Span)
+constantIdentifier = do
+  ident@(Ident _ name) <- identifier
+  when (T.toLower name `elem` magicNames) $
+    fail "Cannot use a magic constant name in a const declaration"
+  pure ident
+  where
+    -- __PROPERTY__ is not reserved on PHP 8.2 or 8.3.
+    magicNames = ["__class__", "__trait__", "__method__", "__function__", "__namespace__", "__dir__", "__file__", "__line__"]
+
 parseConstStmt :: Parser (Stmt Span)
 parseConstStmt = withSpan $ do
   attrs <- M.try (parseAttributes <* keyword_ "const")
-  items <- parseConstItemWith identifier `M.sepBy1` comma
+  items <- parseConstItemWith constantIdentifier `M.sepBy1` comma
   _ <- semi
   pure (\sp -> StmtConst sp (ConstDecl sp attrs Nothing False Nothing items))
 

@@ -2152,6 +2152,8 @@ statementTests = testGroup "Statement & Declaration Specifications"
               , "<?php const readonly = 1;"
               , "<?php const static = 1;"
               , "<?php const class = 1;"
+              , "<?php const __CLASS__ = 1;"
+              , "<?php const A = 1, __liNe__ = 2;"
               , "<?php const A = 1, match = 2;"
               , "<?php namespace N; const match = 1;"
               , "<?php namespace N { const list = 1; }"
@@ -2161,6 +2163,7 @@ statementTests = testGroup "Statement & Declaration Specifications"
               [ "<?php const get = 1;"
               , "<?php const enum = 1;"
               , "<?php const FOO = 1, BAR = 2;"
+              , "<?php const __PROPERTY__ = 1;"
               , "<?php class C { const match = 1; const list = 1; const readonly = 1; }"
               , "<?php enum E { case match; }"
               ]
@@ -2200,6 +2203,13 @@ statementTests = testGroup "Statement & Declaration Specifications"
               , "<?php enum E { const X = 1; }"
               , "<?php function f() { class C { const X = 1; } }"
               ]
+        , testCase "preserves a standalone const declaration in both statement APIs" $ do
+            case parseStatement "test.php" "const X = 1;" of
+              Right StmtConst {} -> pure ()
+              result -> assertFailure (show result)
+            case parseStatementLazy "test.php" "const X = 1;" of
+              Right StmtConst {} -> pure ()
+              result -> assertFailure (show result)
         ]
     , testGroup "By-reference static variable declarations rejected (Issue #472)"
         [ testCase "rejects by-reference static variables and bare static expressions" $ do
